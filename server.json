@@ -1,31 +1,32 @@
 {
-  "id": "lightbill-mcp-server",
-  "name": "LightBill MCP Server",
-  "description": "MCP server untuk mengelola LightBill ISP billing platform — CRUD pelanggan, karyawan, router MikroTik, OLT, tagihan, payment gateway, inventaris, dll (134 tools)",
-  "tags": ["mcp", "lightbill", "isp", "billing", "mikrotik", "olt", "indonesia"],
-  "publisher": "lightnet19",
-  "homepage": "https://github.com/lightnet19/lightbill-mcp-server",
-  "package": {
-    "type": "pypi",
-    "name": "lightbill-mcp-server",
-    "version": "0.1.0",
-    "command": "python3",
-    "args": ["-m", "lightbill_mcp_server"]
-  },
-  "tools": [
-    {"name": "lb_dashboard", "description": "Statistik dashboard LightBill"},
-    {"name": "lb_list_customers", "description": "Daftar pelanggan"},
-    {"name": "lb_customer_create", "description": "Tambah pelanggan"},
-    {"name": "lb_customer_update", "description": "Edit pelanggan"},
-    {"name": "lb_customer_delete", "description": "Hapus pelanggan"},
-    {"name": "lb_staff_create", "description": "Tambah karyawan"},
-    {"name": "lb_router_create", "description": "Tambah router MikroTik"},
-    {"name": "lb_olt_create", "description": "Tambah OLT"},
-    {"name": "lb_invoice_mark_paid", "description": "Konfirmasi tagihan lunas"},
-    {"name": "lb_payment_gateway_set", "description": "Set payment gateway"},
-    {"name": "lb_inventory_borrow", "description": "Pinjam perangkat inventaris"},
-    {"name": "lb_whatsapp_send", "description": "Kirim pesan WhatsApp"},
-    {"name": "lb_api_get", "description": "Endpoint GET API generik"},
-    {"name": "lb_api_post", "description": "Endpoint POST API generik"}
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.lightnet19/lightbill-mcp-server",
+  "description": "LightBill ISP billing MCP server: 134 tools (customers, routers, OLT, invoices, payment).",
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "lightbill-mcp-server",
+      "version": "0.1.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "description": "Base URL LightBill API",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "LIGHTBILL_BASE_URL"
+        },
+        {
+          "description": "AI API key LightBill (X-AI-Key header)",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": true,
+          "name": "LIGHTBILL_API_KEY"
+        }
+      ]
+    }
   ]
 }
