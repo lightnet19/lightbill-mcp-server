@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "lightbill-mcp-server"
-version = "0.1.0"
+version = "0.1.1"
 description = "MCP server untuk mengelola LightBill ISP billing platform — 134 tools (CRUD pelanggan, karyawan, router MikroTik, OLT, tagihan, payment gateway, inventaris, dll)"
 readme = "README.md"
 license = { text = "MIT" }

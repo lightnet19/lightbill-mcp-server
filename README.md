@@ -1,5 +1,7 @@
 # LightBill MCP Server
 
+> mcp-name: io.github.lightnet19/lightbill-mcp-server
+
 MCP (Model Context Protocol) server untuk mengelola **LightBill** — ISP billing & client management platform — melalui AI agents (Hermes/ARKA, Claude, n8n, dll).
 
 Membungkus 124+ API routes LightBill menjadi **134 tools** dengan autentikasi AI API key (`X-AI-Key`) — tanpa flow login JWT manual.
