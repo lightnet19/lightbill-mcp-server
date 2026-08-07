@@ -1,0 +1,1167 @@
+"""
+LightBill MCP Server — akses API LightBill (ISP billing) untuk AI agents.
+
+Autentikasi via header X-AI-Key (AI_API_KEY di .env LightBill).
+Base URL: https://lightbill.my.id
+"""
+import json
+import os
+import httpx
+from fastmcp import FastMCP, settings as fastmcp_settings
+
+fastmcp_settings.show_server_banner = False  # WAJIB untuk Hermes
+mcp = FastMCP("lightbill")
+
+BASE_URL = os.environ.get("LIGHTBILL_BASE_URL", "https://lightbill.my.id")
+API_KEY = os.environ.get("LIGHTBILL_API_KEY", "")
+
+
+def _headers() -> dict:
+    return {"X-AI-Key": API_KEY, "Content-Type": "application/json"}
+
+
+async def _request(method: str, path: str, body: dict | None = None) -> str:
+    """Generic HTTP call ke API LightBill."""
+    if not API_KEY:
+        return json.dumps({"error": "LIGHTBILL_API_KEY belum di-set"}, ensure_ascii=False)
+    url = f"{BASE_URL}{path}"
+    async with httpx.AsyncClient(timeout=60) as c:
+        if method == "GET":
+            r = await c.get(url, headers=_headers())
+        else:
+            r = await c.request(method, url, headers=_headers(), json=body or {})
+    try:
+        return json.dumps(r.json(), indent=2, ensure_ascii=False)
+    except Exception:
+        return f"HTTP {r.status_code}: {r.text[:500]}"
+
+
+# ── Dashboard & Pelanggan ──────────────────────────────
+
+@mcp.tool()
+async def lb_dashboard() -> str:
+    """Statistik dashboard LightBill: total pelanggan, pendapatan bulan ini, tunggakan, router online."""
+    return await _request("GET", "/api/dashboard")
+
+
+@mcp.tool()
+async def lb_list_customers() -> str:
+    """Daftar semua pelanggan LightBill (nama, telepon, paket, status, IP)."""
+    return await _request("GET", "/api/customers")
+
+
+@mcp.tool()
+async def lb_customer_sessions(customer_id: str) -> str:
+    """Sesi PPPoE/aktif pelanggan tertentu di router."""
+    return await _request("GET", f"/api/customers/{customer_id}/sessions")
+
+
+@mcp.tool()
+async def lb_customer_usage(customer_id: str) -> str:
+    """Pemakaian bandwidth pelanggan tertentu."""
+    return await _request("GET", f"/api/customers/{customer_id}/usage")
+
+
+# ── Billing & Tagihan ──────────────────────────────────
+
+@mcp.tool()
+async def lb_list_invoices() -> str:
+    """Daftar tagihan/invoice LightBill (periode, status, nominal)."""
+    return await _request("GET", "/api/invoices")
+
+
+@mcp.tool()
+async def lb_list_packages() -> str:
+    """Daftar paket layanan (kecepatan, harga, profil PPPoE)."""
+    return await _request("GET", "/api/packages")
+
+
+@mcp.tool()
+async def lb_list_templates() -> str:
+    """Daftar template pesan WhatsApp (reminder, isolir, aktivasi)."""
+    return await _request("GET", "/api/templates")
+
+
+# ── Jaringan ───────────────────────────────────────────
+
+@mcp.tool()
+async def lb_list_routers() -> str:
+    """Daftar router MikroTik yang terhubung + status online."""
+    return await _request("GET", "/api/routers")
+
+
+@mcp.tool()
+async def lb_router_sync(router_id: str) -> str:
+    """Sinkronisasi data PPPoE dari router MikroTik ke LightBill."""
+    return await _request("POST", f"/api/routers/{router_id}/sync")
+
+
+@mcp.tool()
+async def lb_olt_health() -> str:
+    """Status kesehatan semua perangkat OLT."""
+    return await _request("GET", "/api/olt/health")
+
+
+# ── WhatsApp ───────────────────────────────────────────
+
+@mcp.tool()
+async def lb_whatsapp_status() -> str:
+    """Status engine WhatsApp LightBill: connected/disconnected, nomor bot, log."""
+    return await _request("GET", "/api/whatsapp")
+
+
+@mcp.tool()
+async def lb_whatsapp_start() -> str:
+    """Mulai (inisialisasi) engine WhatsApp lokal LightBill."""
+    return await _request("POST", "/api/whatsapp", {"action": "start_local"})
+
+
+@mcp.tool()
+async def lb_whatsapp_stop() -> str:
+    """Hentikan engine WhatsApp lokal LightBill."""
+    return await _request("POST", "/api/whatsapp", {"action": "stop_local"})
+
+
+@mcp.tool()
+async def lb_whatsapp_send(phone: str, message: str) -> str:
+    """Kirim pesan WhatsApp kustom ke satu nomor (format 62xxx tanpa +)."""
+    return await _request("POST", "/api/whatsapp", {"action": "send_custom", "phone": phone, "message": message})
+
+
+# ── Keuangan ───────────────────────────────────────────
+
+@mcp.tool()
+async def lb_finance_monthly() -> str:
+    """Laporan keuangan bulan berjalan (pemasukan, pengeluaran, saldo)."""
+    return await _request("GET", "/api/finance/report/monthly")
+
+
+@mcp.tool()
+async def lb_finance_daily() -> str:
+    """Laporan keuangan harian."""
+    return await _request("GET", "/api/finance/report/daily")
+
+
+# ── Generic ────────────────────────────────────────────
+
+@mcp.tool()
+async def lb_api_get(path: str) -> str:
+    """Panggil endpoint GET API LightBill apa pun. Contoh path: /api/expenses, /api/hotspot, /api/network/odp."""
+    if not path.startswith("/"):
+        path = "/" + path
+    return await _request("GET", path)
+
+
+@mcp.tool()
+async def lb_api_post(path: str, body: str) -> str:
+    """Panggil endpoint POST API LightBill dengan JSON body. path contoh: /api/whatsapp, /api/routers/[id]/sync."""
+    if not path.startswith("/"):
+        path = "/" + path
+    try:
+        data = json.loads(body) if body.strip() else {}
+    except json.JSONDecodeError:
+        return json.dumps({"error": "body bukan JSON valid"}, ensure_ascii=False)
+    return await _request("POST", path, data)
+
+
+# ── CRUD Pelanggan ─────────────────────────────────────
+
+@mcp.tool()
+async def lb_customer_create(
+    name: str,
+    phone: str,
+    package_id: str,
+    router_id: str,
+    address: str = "",
+    pppoe_user: str = "",
+    pppoe_pass: str = "",
+    ip_address: str = "",
+    status: str = "active",
+    payment_type: str = "pascabayar",
+    billing_day: int = 1,
+    notes: str = "",
+) -> str:
+    """TAMBAH pelanggan baru. package_id contoh: pkg-10m, router_id contoh: router-rb750gr3. Otomatis kirim detail PPPoE ke WA pelanggan."""
+    body = {
+        "name": name, "phone": phone, "routerId": router_id, "packageId": package_id,
+        "address": address or None, "pppoeUser": pppoe_user or None, "pppoePass": pppoe_pass or None,
+        "ipAddress": ip_address or None, "status": status, "paymentType": payment_type,
+        "billingMode": "FIXED_DATE", "billingDayFixed": billing_day, "notes": notes or None,
+    }
+    return await _request("POST", "/api/customers", body)
+
+
+@mcp.tool()
+async def lb_customer_update(
+    customer_id: str,
+    name: str = "",
+    phone: str = "",
+    package_id: str = "",
+    router_id: str = "",
+    address: str = "",
+    status: str = "",
+    payment_type: str = "",
+    notes: str = "",
+) -> str:
+    """EDIT data pelanggan. Hanya isi field yang mau diubah; customer_id wajib."""
+    body: dict = {"id": customer_id}
+    if name: body["name"] = name
+    if phone: body["phone"] = phone
+    if package_id: body["packageId"] = package_id
+    if router_id: body["routerId"] = router_id
+    if address: body["address"] = address
+    if status: body["status"] = status
+    if payment_type: body["paymentType"] = payment_type
+    if notes: body["notes"] = notes
+    return await _request("PUT", "/api/customers", body)
+
+
+@mcp.tool()
+async def lb_customer_delete(customer_id: str) -> str:
+    """HAPUS pelanggan beserta data terkait. Tidak bisa dibatalkan!"""
+    return await _request("DELETE", "/api/customers", {"id": customer_id})
+
+
+@mcp.tool()
+async def lb_customer_suspend(customer_id: str) -> str:
+    """ISOLIR/berhentikan layanan pelanggan sementara."""
+    return await _request("POST", "/api/customers", {"action": "suspend_temporary", "customerId": customer_id})
+
+
+@mcp.tool()
+async def lb_customer_reactivate(customer_id: str) -> str:
+    """AKTIFKAN kembali pelanggan yang sedang isolir sementara."""
+    return await _request("POST", "/api/customers", {"action": "reactivate_from_suspend", "customerId": customer_id})
+
+
+# ── CRUD Karyawan (Staff) ──────────────────────────────
+
+@mcp.tool()
+async def lb_staff_list() -> str:
+    """Daftar semua karyawan/staff (admin, kasir, teknisi, noc, owner)."""
+    return await _request("GET", "/api/staff")
+
+
+@mcp.tool()
+async def lb_staff_create(name: str, username: str, password: str, role: str) -> str:
+    """TAMBAH karyawan. role: owner, admin, noc, kasir, teknisi, reseller."""
+    return await _request("POST", "/api/staff", {"action": "create", "name": name, "username": username, "password": password, "role": role})
+
+
+@mcp.tool()
+async def lb_staff_update(staff_id: str, name: str = "", username: str = "", role: str = "", password: str = "") -> str:
+    """EDIT karyawan. staff_id wajib; isi hanya field yang mau diubah."""
+    body: dict = {"action": "update", "id": staff_id}
+    if name: body["name"] = name
+    if username: body["username"] = username
+    if role: body["role"] = role
+    if password: body["password"] = password
+    return await _request("POST", "/api/staff", body)
+
+
+@mcp.tool()
+async def lb_staff_delete(staff_id: str) -> str:
+    """HAPUS karyawan. Tidak bisa dibatalkan!"""
+    return await _request("POST", "/api/staff", {"action": "delete", "id": staff_id})
+
+
+# ── Pembayaran & Tagihan ───────────────────────────────
+
+@mcp.tool()
+async def lb_invoice_mark_paid(invoice_id: str, method: str = "tunai", notes: str = "Pembayaran diterima") -> str:
+    """KONFIRMASI tagihan sudah LUNAS (mis. pembayaran tunai). Otomatis reaktivasi pelanggan yang diisolir! method: tunai/transfer/qris."""
+    return await _request("PUT", "/api/invoices", {"id": invoice_id, "status": "lunas", "method": method, "notes": notes})
+
+
+@mcp.tool()
+async def lb_invoice_generate(period: str = "") -> str:
+    """Generate tagihan bulanan untuk semua pelanggan aktif. period contoh: 2026-08 (kosongkan = bulan berjalan)."""
+    body: dict = {"action": "generate"}
+    if period: body["period"] = period
+    return await _request("POST", "/api/invoices", body)
+
+
+@mcp.tool()
+async def lb_payment_verification_list() -> str:
+    """Daftar bukti bayar transfer yang menunggu verifikasi (pending)."""
+    return await _request("GET", "/api/finance/verifikasi")
+
+
+@mcp.tool()
+async def lb_payment_verification_approve(verification_id: str, notes: str = "") -> str:
+    """SETUJUI bukti bayar transfer → tagihan otomatis jadi lunas."""
+    return await _request("POST", "/api/finance/verifikasi", {"action": "approve", "verificationId": verification_id, "notes": notes})
+
+
+@mcp.tool()
+async def lb_payment_verification_reject(verification_id: str, notes: str = "Bukti bayar ditolak") -> str:
+    """TOLAK bukti bayar transfer."""
+    return await _request("POST", "/api/finance/verifikasi", {"action": "reject", "verificationId": verification_id, "notes": notes})
+
+
+# ── CRUD Router MikroTik ───────────────────────────────
+
+@mcp.tool()
+async def lb_router_create(
+    name: str, host: str, username: str, password: str,
+    port: int = 443, version: str = "v7", location: str = "",
+    connection_mode: str = "auto", bridge_url: str = "", notes: str = "",
+) -> str:
+    """TAMBAH router MikroTik. version: v6/v7, connection_mode: auto/ssh/api/webfig."""
+    body = {
+        "name": name, "host": host, "username": username, "password": password,
+        "port": port, "version": version, "location": location or None,
+        "connectionMode": connection_mode, "bridgeUrl": bridge_url or None, "notes": notes or None,
+    }
+    return await _request("POST", "/api/routers", body)
+
+
+@mcp.tool()
+async def lb_router_update(
+    router_id: str, name: str = "", host: str = "", username: str = "",
+    password: str = "", port: int = 0, version: str = "", location: str = "", notes: str = "",
+) -> str:
+    """EDIT router MikroTik. router_id wajib; isi hanya field yang mau diubah."""
+    body: dict = {"id": router_id}
+    if name: body["name"] = name
+    if host: body["host"] = host
+    if username: body["username"] = username
+    if password: body["password"] = password
+    if port: body["port"] = port
+    if version: body["version"] = version
+    if location: body["location"] = location
+    if notes: body["notes"] = notes
+    return await _request("PUT", "/api/routers", body)
+
+
+@mcp.tool()
+async def lb_router_delete(router_id: str) -> str:
+    """HAPUS router MikroTik. Tidak bisa dibatalkan!"""
+    return await _request("DELETE", "/api/routers", {"id": router_id})
+
+
+@mcp.tool()
+async def lb_router_test(host: str = "", port: int = 0) -> str:
+    """Test koneksi ke router MikroTik (kosongkan = test semua router)."""
+    body: dict = {}
+    if host: body["host"] = host
+    if port: body["port"] = port
+    return await _request("POST", "/api/routers/test", body)
+
+
+# ── CRUD OLT ───────────────────────────────────────────
+
+@mcp.tool()
+async def lb_olt_create(
+    name: str, vendor: str, host: str, username: str, password: str,
+    model: str = "", port: int = 23, protocol: str = "telnet",
+    enable_pass: str = "", is_active: bool = True,
+) -> str:
+    """TAMBAH perangkat OLT. vendor contoh: Huawei/ZTE/Nokia, protocol: telnet/ssh."""
+    body = {
+        "name": name, "vendor": vendor, "host": host, "username": username, "password": password,
+        "model": model or None, "port": port, "protocol": protocol,
+        "enablePass": enable_pass or None, "isActive": is_active,
+    }
+    return await _request("POST", "/api/olt", body)
+
+
+@mcp.tool()
+async def lb_olt_update(
+    olt_id: str, name: str = "", vendor: str = "", host: str = "",
+    username: str = "", password: str = "", port: int = 0,
+    protocol: str = "", is_active: bool | None = None,
+) -> str:
+    """EDIT perangkat OLT. olt_id wajib; isi hanya field yang mau diubah."""
+    body: dict = {}
+    if name: body["name"] = name
+    if vendor: body["vendor"] = vendor
+    if host: body["host"] = host
+    if username: body["username"] = username
+    if password: body["password"] = password
+    if port: body["port"] = port
+    if protocol: body["protocol"] = protocol
+    if is_active is not None: body["isActive"] = is_active
+    return await _request("PUT", f"/api/olt/{olt_id}", body)
+
+
+@mcp.tool()
+async def lb_olt_delete(olt_id: str) -> str:
+    """HAPUS perangkat OLT. Tidak bisa dibatalkan!"""
+    return await _request("DELETE", f"/api/olt/{olt_id}")
+
+
+@mcp.tool()
+async def lb_olt_ont_list(olt_id: str) -> str:
+    """Daftar ONT/ONU pelanggan pada satu OLT."""
+    return await _request("GET", f"/api/olt/{olt_id}/ont")
+
+
+@mcp.tool()
+async def lb_olt_ont_reboot(olt_id: str, ont_id: str) -> str:
+    """REBOOT ONT/ONU pelanggan jarak jauh dari OLT."""
+    return await _request("POST", f"/api/olt/{olt_id}/ont/{ont_id}/reboot")
+
+
+@mcp.tool()
+async def lb_olt_discovery(olt_id: str) -> str:
+    """Jalankan discovery otomatis ONT baru di OLT."""
+    return await _request("POST", f"/api/olt/{olt_id}/discovery")
+
+
+# ── Payment Gateway & Pengaturan Tenant ────────────────
+
+@mcp.tool()
+async def lb_payment_gateway_settings() -> str:
+    """Konfigurasi payment gateway saat ini (tripay/duitku/midtrans/xendit) + pengaturan tenant."""
+    return await _request("GET", "/api/tenant")
+
+
+@mcp.tool()
+async def lb_payment_gateway_set(gateway: str = "", tripay_api_key: str = "", tripay_private_key: str = "", tripay_merchant_code: str = "", duitku_merchant_code: str = "", duitku_api_key: str = "") -> str:
+    """SET payment gateway. gateway: tripay/duitku/midtrans/xendit. Isi hanya yang mau diubah."""
+    body: dict = {}
+    if gateway: body["paymentGateway"] = gateway
+    if tripay_api_key: body["tripayApiKey"] = tripay_api_key
+    if tripay_private_key: body["tripayPrivateKey"] = tripay_private_key
+    if tripay_merchant_code: body["tripayMerchantCode"] = tripay_merchant_code
+    if duitku_merchant_code: body["duitkuMerchantCode"] = duitku_merchant_code
+    if duitku_api_key: body["duitkuApiKey"] = duitku_api_key
+    return await _request("PUT", "/api/tenant", body)
+
+
+@mcp.tool()
+async def lb_tenant_update(
+    name: str = "", address: str = "", phone: str = "",
+    charge_fee_to_customer: bool | None = None, enable_ppn: bool | None = None,
+) -> str:
+    """EDIT profil ISP/tenant (nama, alamat, telepon, biaya admin, PPN)."""
+    body: dict = {}
+    if name: body["name"] = name
+    if address: body["address"] = address
+    if phone: body["phone"] = phone
+    if charge_fee_to_customer is not None: body["chargeFeeToCustomer"] = charge_fee_to_customer
+    if enable_ppn is not None: body["enablePPN"] = enable_ppn
+    return await _request("PUT", "/api/tenant", body)
+
+
+# ── Paket Layanan (CRUD) ───────────────────────────────
+
+@mcp.tool()
+async def lb_package_create(
+    name: str, price: int, speed: str = "", profile_name: str = "",
+    pkg_type: str = "pppoe", valid_days: int = 0, description: str = "",
+) -> str:
+    """TAMBAH paket layanan. pkg_type: pppoe/hotspot. speed contoh: 10M/10M."""
+    body = {
+        "name": name, "price": price, "speed": speed, "profileName": profile_name,
+        "type": pkg_type, "validDays": valid_days, "description": description or None,
+    }
+    return await _request("POST", "/api/packages", body)
+
+
+@mcp.tool()
+async def lb_package_update(
+    package_id: str, name: str = "", price: int = 0, speed: str = "",
+    profile_name: str = "", pkg_type: str = "", valid_days: int = 0, description: str = "",
+) -> str:
+    """EDIT paket layanan. package_id wajib; isi hanya field yang mau diubah."""
+    body: dict = {"id": package_id}
+    if name: body["name"] = name
+    if price: body["price"] = price
+    if speed: body["speed"] = speed
+    if profile_name: body["profileName"] = profile_name
+    if pkg_type: body["type"] = pkg_type
+    if valid_days: body["validDays"] = valid_days
+    if description: body["description"] = description
+    return await _request("PUT", "/api/packages", body)
+
+
+@mcp.tool()
+async def lb_package_delete(package_id: str) -> str:
+    """HAPUS paket layanan. Tidak bisa dibatalkan!"""
+    return await _request("DELETE", "/api/packages", {"id": package_id})
+
+
+# ── Template Pesan (CRUD) ──────────────────────────────
+
+@mcp.tool()
+async def lb_template_create(title: str, content: str, template_type: str) -> str:
+    """TAMBAH template pesan WhatsApp. type: reminder/isolir/aktivasi. Gunakan {nama}, {tagihan}, {periode}."""
+    return await _request("POST", "/api/templates", {"title": title, "content": content, "type": template_type})
+
+
+@mcp.tool()
+async def lb_template_update(template_id: str, title: str = "", content: str = "", template_type: str = "") -> str:
+    """EDIT template pesan. template_id wajib; isi hanya field yang mau diubah."""
+    body: dict = {"id": template_id}
+    if title: body["title"] = title
+    if content: body["content"] = content
+    if template_type: body["type"] = template_type
+    return await _request("PUT", "/api/templates", body)
+
+
+@mcp.tool()
+async def lb_template_delete(template_id: str) -> str:
+    """HAPUS template pesan."""
+    return await _request("DELETE", "/api/templates", {"id": template_id})
+
+
+# ── Pengeluaran (CRUD) ─────────────────────────────────
+
+@mcp.tool()
+async def lb_expense_list() -> str:
+    """Daftar pengeluaran operasional (kategori, nominal, tanggal)."""
+    return await _request("GET", "/api/expenses")
+
+
+@mcp.tool()
+async def lb_expense_create(category: str, amount: int, description: str = "", expense_date: str = "") -> str:
+    """CATAT pengeluaran baru. category contoh: listrik/internet/gaji/operasional."""
+    body: dict = {"action": "create", "category": category, "amount": amount}
+    if description: body["description"] = description
+    if expense_date: body["date"] = expense_date
+    return await _request("POST", "/api/expenses", body)
+
+
+@mcp.tool()
+async def lb_expense_update(expense_id: str, category: str = "", amount: int = 0, description: str = "") -> str:
+    """EDIT pengeluaran. expense_id wajib."""
+    body: dict = {"action": "update", "id": expense_id}
+    if category: body["category"] = category
+    if amount: body["amount"] = amount
+    if description: body["description"] = description
+    return await _request("POST", "/api/expenses", body)
+
+
+@mcp.tool()
+async def lb_expense_delete(expense_id: str) -> str:
+    """HAPUS pengeluaran."""
+    return await _request("POST", "/api/expenses", {"action": "delete", "id": expense_id})
+
+
+# ── Absensi Karyawan ───────────────────────────────────
+
+@mcp.tool()
+async def lb_attendance_list() -> str:
+    """Daftar absensi karyawan."""
+    return await _request("GET", "/api/attendance")
+
+
+@mcp.tool()
+async def lb_attendance_check_in(att_type: str = "masuk", lat: float = 0, lng: float = 0, address: str = "") -> str:
+    """Catat absensi masuk/pulang. att_type: masuk/pulang."""
+    body: dict = {"type": att_type}
+    if lat: body["lat"] = lat
+    if lng: body["lng"] = lng
+    if address: body["address"] = address
+    return await _request("POST", "/api/attendance", body)
+
+
+# ── Hotspot & Voucher (CRUD) ───────────────────────────
+
+@mcp.tool()
+async def lb_hotspot_list() -> str:
+    """Daftar batch voucher hotspot."""
+    return await _request("GET", "/api/hotspot")
+
+
+@mcp.tool()
+async def lb_hotspot_batch_detail(batch_id: str) -> str:
+    """Detail satu batch voucher (daftar voucher, status used/expired)."""
+    return await _request("GET", f"/api/hotspot/{batch_id}")
+
+
+@mcp.tool()
+async def lb_hotspot_create_batch(
+    router_id: str, package_id: str, qty: int, name: str = "",
+    price: int = 0, profile_name: str = "", user_mode: str = "vc",
+    time_limit: str = "", data_limit: str = "", prefix: str = "",
+) -> str:
+    """BUAT batch voucher hotspot. user_mode: vc (user=pass) / up (user & pass). time_limit contoh: 3h, data_limit contoh: 10GB."""
+    body: dict = {
+        "routerId": router_id, "packageId": package_id, "qty": qty,
+        "name": name or None, "price": price, "profileName": profile_name or None,
+        "userMode": user_mode, "timeLimit": time_limit, "dataLimit": data_limit, "prefix": prefix,
+    }
+    return await _request("POST", "/api/hotspot", body)
+
+
+# ── Mitra / Reseller (CRUD) ────────────────────────────
+
+@mcp.tool()
+async def lb_mitra_list() -> str:
+    """Daftar mitra/reseller voucher."""
+    return await _request("GET", "/api/mitra")
+
+
+@mcp.tool()
+async def lb_mitra_create(name: str, phone: str = "", address: str = "", commission_rate: float = 0.10, area: str = "") -> str:
+    """TAMBAH mitra/reseller. commission_rate default 0.10 (10%)."""
+    body: dict = {"action": "create", "name": name, "commissionRate": commission_rate}
+    if phone: body["phone"] = phone
+    if address: body["address"] = address
+    if area: body["area"] = area
+    return await _request("POST", "/api/mitra", body)
+
+
+@mcp.tool()
+async def lb_mitra_deposit(mitra_id: str, amount: int, description: str = "") -> str:
+    """DEPOSIT saldo mitra/reseller (isi saldo untuk beli voucher)."""
+    body: dict = {"action": "deposit", "id": mitra_id, "amount": amount}
+    if description: body["description"] = description
+    return await _request("POST", "/api/mitra", body)
+
+
+@mcp.tool()
+async def lb_mitra_edit(mitra_id: str, name: str = "", phone: str = "", address: str = "", commission_rate: float = 0) -> str:
+    """EDIT mitra/reseller."""
+    body: dict = {"action": "edit", "id": mitra_id}
+    if name: body["name"] = name
+    if phone: body["phone"] = phone
+    if address: body["address"] = address
+    if commission_rate: body["commissionRate"] = commission_rate
+    return await _request("POST", "/api/mitra", body)
+
+
+# ── Network ODC/ODP (CRUD) ─────────────────────────────
+
+@mcp.tool()
+async def lb_odc_list() -> str:
+    """Daftar ODC (Optical Distribution Cabinet)."""
+    return await _request("GET", "/api/network/odc")
+
+
+@mcp.tool()
+async def lb_odc_create(name: str, location: str = "", lat: float = 0, lng: float = 0, capacity: int = 0, notes: str = "") -> str:
+    """TAMBAH ODC."""
+    body: dict = {"action": "create", "name": name}
+    if location: body["location"] = location
+    if lat: body["lat"] = lat
+    if lng: body["lng"] = lng
+    if capacity: body["capacity"] = capacity
+    if notes: body["notes"] = notes
+    return await _request("POST", "/api/network/odc", body)
+
+
+@mcp.tool()
+async def lb_odc_update(odc_id: str, name: str = "", location: str = "", capacity: int = 0, notes: str = "") -> str:
+    """EDIT ODC."""
+    body: dict = {"action": "update", "id": odc_id}
+    if name: body["name"] = name
+    if location: body["location"] = location
+    if capacity: body["capacity"] = capacity
+    if notes: body["notes"] = notes
+    return await _request("POST", "/api/network/odc", body)
+
+
+@mcp.tool()
+async def lb_odc_delete(odc_id: str) -> str:
+    """HAPUS ODC."""
+    return await _request("POST", "/api/network/odc", {"action": "delete", "id": odc_id})
+
+
+@mcp.tool()
+async def lb_odp_list() -> str:
+    """Daftar ODP (Optical Distribution Point)."""
+    return await _request("GET", "/api/network/odp")
+
+
+@mcp.tool()
+async def lb_odp_create(name: str, odc_id: str = "", location: str = "", lat: float = 0, lng: float = 0, capacity: int = 0, notes: str = "") -> str:
+    """TAMBAH ODP. odc_id = induk ODC."""
+    body: dict = {"action": "create", "name": name}
+    if odc_id: body["odcId"] = odc_id
+    if location: body["location"] = location
+    if lat: body["lat"] = lat
+    if lng: body["lng"] = lng
+    if capacity: body["capacity"] = capacity
+    if notes: body["notes"] = notes
+    return await _request("POST", "/api/network/odp", body)
+
+
+@mcp.tool()
+async def lb_odp_update(odp_id: str, name: str = "", odc_id: str = "", location: str = "", capacity: int = 0, notes: str = "") -> str:
+    """EDIT ODP."""
+    body: dict = {"action": "update", "id": odp_id}
+    if name: body["name"] = name
+    if odc_id: body["odcId"] = odc_id
+    if location: body["location"] = location
+    if capacity: body["capacity"] = capacity
+    if notes: body["notes"] = notes
+    return await _request("POST", "/api/network/odp", body)
+
+
+@mcp.tool()
+async def lb_odp_delete(odp_id: str) -> str:
+    """HAPUS ODP."""
+    return await _request("POST", "/api/network/odp", {"action": "delete", "id": odp_id})
+
+
+@mcp.tool()
+async def lb_network_topology() -> str:
+    """Peta/topologi jaringan (ODC-ODP-customer)."""
+    return await _request("GET", "/api/network/topology")
+
+
+# ── Helpdesk Tickets (CRUD) ────────────────────────────
+
+@mcp.tool()
+async def lb_ticket_list() -> str:
+    """Daftar tiket helpdesk/komplain."""
+    return await _request("GET", "/api/tickets")
+
+
+@mcp.tool()
+async def lb_ticket_create(customer_id: str, subject: str, category: str = "", priority: str = "normal", message: str = "") -> str:
+    """BUAT tiket helpdesk. priority: low/normal/high/urgent."""
+    body: dict = {"customerId": customer_id, "subject": subject, "priority": priority}
+    if category: body["category"] = category
+    if message: body["message"] = message
+    return await _request("POST", "/api/tickets", body)
+
+
+@mcp.tool()
+async def lb_ticket_action(ticket_id: str, action: str, staff_id: str = "") -> str:
+    """TINDAKAN tiket. action: CLAIM/ASSIGN/RESOLVE/PENDING/CLOSE. ASSIGN butuh staff_id."""
+    body: dict = {"action": action}
+    if staff_id: body["staffId"] = staff_id
+    return await _request("POST", f"/api/tickets/{ticket_id}/action", body)
+
+
+@mcp.tool()
+async def lb_ticket_message(ticket_id: str, message: str) -> str:
+    """Kirim pesan balasan di tiket."""
+    return await _request("POST", f"/api/tickets/{ticket_id}/messages", {"message": message})
+
+
+# ── Live Chat Pelanggan ────────────────────────────────
+
+@mcp.tool()
+async def lb_chat_list() -> str:
+    """Daftar percakapan live chat dengan pelanggan."""
+    return await _request("GET", "/api/chat")
+
+
+@mcp.tool()
+async def lb_chat_unread() -> str:
+    """Jumlah chat belum dibaca."""
+    return await _request("GET", "/api/chat/unread")
+
+
+@mcp.tool()
+async def lb_chat_reply(conversation_id: str, message: str) -> str:
+    """Balas chat pelanggan."""
+    return await _request("POST", f"/api/chat/{conversation_id}", {"message": message})
+
+
+@mcp.tool()
+async def lb_chat_resolve(conversation_id: str) -> str:
+    """Tandai chat selesai (resolve)."""
+    return await _request("PUT", f"/api/chat/{conversation_id}", {"action": "resolve"})
+
+
+# ── Job / Tugas Lapangan ───────────────────────────────
+
+@mcp.tool()
+async def lb_job_list() -> str:
+    """Daftar job/tugas (instalasi, perbaikan)."""
+    return await _request("GET", "/api/jobs")
+
+
+@mcp.tool()
+async def lb_job_create(title: str, description: str = "", job_type: str = "instalasi", staff_id: str = "", address: str = "", notes: str = "") -> str:
+    """BUAT job/tugas. job_type: instalasi/perbaikan/survey."""
+    body: dict = {"action": "create", "title": title, "type": job_type}
+    if description: body["description"] = description
+    if staff_id: body["staffId"] = staff_id
+    if address: body["address"] = address
+    if notes: body["notes"] = notes
+    return await _request("POST", "/api/jobs", body)
+
+
+@mcp.tool()
+async def lb_job_update_status(job_id: str, status: str) -> str:
+    """Update status job. status: open/in_progress/done/cancelled."""
+    return await _request("POST", "/api/jobs", {"action": "update_status", "id": job_id, "status": status})
+
+
+@mcp.tool()
+async def lb_job_delete(job_id: str) -> str:
+    """HAPUS job."""
+    return await _request("POST", "/api/jobs", {"action": "delete", "id": job_id})
+
+
+# ── Log & Backup ───────────────────────────────────────
+
+@mcp.tool()
+async def lb_activity_logs() -> str:
+    """Log aktivitas sistem (semua aksi staff)."""
+    return await _request("GET", "/api/logs")
+
+
+@mcp.tool()
+async def lb_backup_export(modules: str = "") -> str:
+    """EKSPOR backup data. modules contoh: customers,invoices (kosongkan = semua)."""
+    body: dict = {}
+    if modules: body["modules"] = modules
+    return await _request("POST", "/api/backup/export", body)
+
+
+@mcp.tool()
+async def lb_backup_logs() -> str:
+    """Daftar riwayat backup."""
+    return await _request("GET", "/api/backup/logs")
+
+
+@mcp.tool()
+async def lb_backup_restore(backup_id: str = "") -> str:
+    """PULIHKAN data dari backup. Hati-hati: menimpa data saat ini!"""
+    body: dict = {}
+    if backup_id: body["id"] = backup_id
+    return await _request("POST", "/api/backup/restore", body)
+
+
+# ── Analitik & Churn ───────────────────────────────────
+
+@mcp.tool()
+async def lb_analytics_churn() -> str:
+    """Analisis prediksi churn pelanggan (risiko berhenti berlangganan)."""
+    return await _request("GET", "/api/analytics/churn")
+
+
+@mcp.tool()
+async def lb_analytics_forecasting() -> str:
+    """Forecasting pendapatan."""
+    return await _request("GET", "/api/analytics/forecasting")
+
+
+@mcp.tool()
+async def lb_analytics_settings() -> str:
+    """Pengaturan analitik churn (mode algoritma, API key AI)."""
+    return await _request("GET", "/api/analytics/settings")
+
+
+@mcp.tool()
+async def lb_analytics_settings_set(churn_algorithm_mode: str = "", churn_ai_api_key: str = "") -> str:
+    """SET pengaturan analitik churn."""
+    body: dict = {}
+    if churn_algorithm_mode: body["churnAlgorithmMode"] = churn_algorithm_mode
+    if churn_ai_api_key: body["churnAiApiKey"] = churn_ai_api_key
+    return await _request("PUT", "/api/analytics/settings", body)
+
+
+# ── HR / Payroll ───────────────────────────────────────
+
+@mcp.tool()
+async def lb_hr_incentives() -> str:
+    """Daftar insentif karyawan (tiket, instalasi)."""
+    return await _request("GET", "/api/hr/incentives")
+
+
+@mcp.tool()
+async def lb_payroll_profiles() -> str:
+    """Daftar profil gaji karyawan."""
+    return await _request("GET", "/api/hr/payroll-profiles")
+
+
+@mcp.tool()
+async def lb_payroll_profile_create(staff_id: str, base_salary: int, daily_allowance: int = 0, ticket_incentive: int = 0, install_incentive: int = 0) -> str:
+    """BUAT profil gaji karyawan."""
+    body: dict = {"staffId": staff_id, "baseSalary": base_salary}
+    if daily_allowance: body["dailyAllowance"] = daily_allowance
+    if ticket_incentive: body["ticketIncentive"] = ticket_incentive
+    if install_incentive: body["installIncentive"] = install_incentive
+    return await _request("POST", "/api/hr/payroll-profiles", body)
+
+
+@mcp.tool()
+async def lb_payroll_generate(period: str) -> str:
+    """GENERATE payroll/gaji untuk periode. period contoh: 2026-08."""
+    return await _request("POST", "/api/hr/payrolls/generate", {"period": period})
+
+
+@mcp.tool()
+async def lb_hr_settings() -> str:
+    """Pengaturan HR (SLA tiket, mode absensi, potongan pajak)."""
+    return await _request("GET", "/api/hr/settings")
+
+
+# ── Inventaris ─────────────────────────────────────────
+
+@mcp.tool()
+async def lb_inventory_devices() -> str:
+    """Daftar perangkat inventaris (ONT, router, dll)."""
+    return await _request("GET", "/api/inventory/devices")
+
+
+@mcp.tool()
+async def lb_inventory_device_create(category: str, brand: str, model: str, items: int = 1, supplier: str = "", purchase_date: str = "", warranty_expiry: str = "", notes: str = "") -> str:
+    """TAMBAH perangkat inventaris. category: ont/router/odp/dll."""
+    body: dict = {"category": category, "brand": brand, "model": model, "items": items}
+    if supplier: body["supplier"] = supplier
+    if purchase_date: body["purchaseDate"] = purchase_date
+    if warranty_expiry: body["warrantyExpiry"] = warranty_expiry
+    if notes: body["notes"] = notes
+    return await _request("POST", "/api/inventory/devices", body)
+
+
+@mcp.tool()
+async def lb_inventory_device_update(device_id: str, category: str = "", brand: str = "", model: str = "", notes: str = "") -> str:
+    """EDIT perangkat inventaris."""
+    body: dict = {}
+    if category: body["category"] = category
+    if brand: body["brand"] = brand
+    if model: body["model"] = model
+    if notes: body["notes"] = notes
+    return await _request("PUT", f"/api/inventory/devices/{device_id}", body)
+
+
+@mcp.tool()
+async def lb_inventory_device_delete(device_id: str) -> str:
+    """HAPUS perangkat inventaris."""
+    return await _request("DELETE", f"/api/inventory/devices/{device_id}")
+
+
+@mcp.tool()
+async def lb_inventory_consumables() -> str:
+    """Daftar bahan habis pakai (konektor, kabel, dll)."""
+    return await _request("GET", "/api/inventory/consumables")
+
+
+@mcp.tool()
+async def lb_inventory_consumable_create(category: str, name: str, quantity: int, unit: str = "", min_stock_level: int = 0) -> str:
+    """TAMBAH bahan habis pakai."""
+    body: dict = {"category": category, "name": name, "quantity": quantity}
+    if unit: body["unit"] = unit
+    if min_stock_level: body["minStockLevel"] = min_stock_level
+    return await _request("POST", "/api/inventory/consumables", body)
+
+
+@mcp.tool()
+async def lb_inventory_consumable_adjust(consumable_id: str, quantity: int) -> str:
+    """SESUAIKAN stok bahan (tambah/kurangi). quantity bisa negatif."""
+    return await _request("POST", f"/api/inventory/consumables/{consumable_id}/adjust", {"quantity": quantity})
+
+
+@mcp.tool()
+async def lb_inventory_logs() -> str:
+    """Log pergerakan inventaris (dipinjam, dipasang, dikembalikan)."""
+    return await _request("GET", "/api/inventory/logs")
+
+
+@mcp.tool()
+async def lb_inventory_borrow(device_ids: str, staff_id: str, description: str = "") -> str:
+    """PINJAM perangkat ke teknisi. device_ids JSON array string contoh: [\"dev1\",\"dev2\"]."""
+    try:
+        ids = json.loads(device_ids) if device_ids.strip().startswith("[") else [device_ids]
+    except Exception:
+        ids = [device_ids]
+    body: dict = {"deviceIds": ids, "staffId": staff_id}
+    if description: body["description"] = description
+    return await _request("POST", "/api/inventory/movement/borrow", body)
+
+
+@mcp.tool()
+async def lb_inventory_return(device_id: str, target_status: str = "ready", description: str = "") -> str:
+    """KEMBALIKAN perangkat pinjaman. target_status: ready/repair/retired."""
+    body: dict = {"deviceId": device_id, "targetStatus": target_status}
+    if description: body["description"] = description
+    return await _request("POST", "/api/inventory/movement/return", body)
+
+
+@mcp.tool()
+async def lb_inventory_install(device_id: str, customer_id: str = "", description: str = "") -> str:
+    """PASANG perangkat ke pelanggan."""
+    body: dict = {"deviceId": device_id}
+    if customer_id: body["customerId"] = customer_id
+    if description: body["description"] = description
+    return await _request("POST", "/api/inventory/movement/install", body)
+
+
+# ── Registrasi Lapangan ────────────────────────────────
+
+@mcp.tool()
+async def lb_field_registrations() -> str:
+    """Daftar registrasi lapangan (calon pelanggan dari teknisi)."""
+    return await _request("GET", "/api/field-registration")
+
+
+@mcp.tool()
+async def lb_field_registration_approve(registration_id: str) -> str:
+    """SETUJUI registrasi lapangan → jadikan pelanggan."""
+    return await _request("POST", f"/api/field-registration/{registration_id}/approve")
+
+
+@mcp.tool()
+async def lb_field_registration_reject(registration_id: str) -> str:
+    """TOLAK registrasi lapangan."""
+    return await _request("POST", f"/api/field-registration/{registration_id}/reject")
+
+
+# ── Isolir Lookup ──────────────────────────────────────
+
+@mcp.tool()
+async def lb_isolir_lookup(query: str) -> str:
+    """Cari info isolir pelanggan (nomor/username/nama)."""
+    return await _request("GET", f"/api/isolir/lookup?q={query}")
+
+
+# ── Radius Sessions ────────────────────────────────────
+
+@mcp.tool()
+async def lb_radius_sessions() -> str:
+    """Daftar sesi Radius aktif pelanggan."""
+    return await _request("GET", "/api/radius/sessions")
+
+
+@mcp.tool()
+async def lb_radius_kick(session_id: str) -> str:
+    """KICK sesi Radius pelanggan (putus koneksi)."""
+    return await _request("POST", "/api/radius/sessions", {"action": "kick", "sessionId": session_id})
+
+
+@mcp.tool()
+async def lb_radius_enforce_fup(session_id: str) -> str:
+    """Terapkan FUP (fair usage policy) ke sesi."""
+    return await _request("POST", "/api/radius/sessions", {"action": "enforce-fup", "sessionId": session_id})
+
+
+@mcp.tool()
+async def lb_radius_reset_fup(session_id: str) -> str:
+    """Reset pemakaian FUP sesi."""
+    return await _request("POST", "/api/radius/sessions", {"action": "reset-fup", "sessionId": session_id})
+
+
+# ── Detail Router (monitoring) ─────────────────────────
+
+@mcp.tool()
+async def lb_router_traffic(router_id: str) -> str:
+    """Traffic real-time router MikroTik."""
+    return await _request("GET", f"/api/routers/{router_id}/traffic")
+
+
+@mcp.tool()
+async def lb_router_resource(router_id: str) -> str:
+    """Resource router (CPU, RAM, disk, uptime)."""
+    return await _request("GET", f"/api/routers/{router_id}/resource")
+
+
+@mcp.tool()
+async def lb_router_syslog(router_id: str) -> str:
+    """Log sistem router."""
+    return await _request("GET", f"/api/routers/{router_id}/syslog")
+
+
+@mcp.tool()
+async def lb_router_ip_pools(router_id: str) -> str:
+    """Daftar IP pool router."""
+    return await _request("GET", f"/api/routers/{router_id}/ip-pools")
+
+
+@mcp.tool()
+async def lb_router_ping_stats(router_id: str) -> str:
+    """Statistik ping router."""
+    return await _request("GET", f"/api/routers/{router_id}/ping-stats")
+
+
+@mcp.tool()
+async def lb_router_top_consumers(router_id: str) -> str:
+    """Top konsumen bandwidth router."""
+    return await _request("GET", f"/api/routers/{router_id}/top-consumers")
+
+
+@mcp.tool()
+async def lb_router_active_sessions(router_id: str) -> str:
+    """Sesi PPPoE aktif di router."""
+    return await _request("GET", f"/api/routers/{router_id}/active")
+
+
+# ── OLT Detail ─────────────────────────────────────────
+
+@mcp.tool()
+async def lb_olt_ont_create(olt_id: str, sn: str, pon_port: str, onu_id: str = "", onu_type: str = "", vlan: str = "", line_profile: str = "", srv_profile: str = "", customer_id: str = "") -> str:
+    """TAMBAH ONT/ONU manual ke OLT."""
+    body: dict = {"sn": sn, "ponPort": pon_port}
+    if onu_id: body["onuId"] = onu_id
+    if onu_type: body["onuType"] = onu_type
+    if vlan: body["vlan"] = vlan
+    if line_profile: body["lineProfile"] = line_profile
+    if srv_profile: body["srvProfile"] = srv_profile
+    if customer_id: body["customerId"] = customer_id
+    return await _request("POST", f"/api/olt/{olt_id}/ont", body)
+
+
+@mcp.tool()
+async def lb_olt_ont_delete(olt_id: str, ont_id: str) -> str:
+    """HAPUS ONT dari OLT."""
+    return await _request("DELETE", f"/api/olt/{olt_id}/ont/{ont_id}")
+
+
+@mcp.tool()
+async def lb_olt_ont_history(olt_id: str, ont_id: str) -> str:
+    """Riwayat status ONT."""
+    return await _request("GET", f"/api/olt/{olt_id}/ont/{ont_id}/history")
+
+
+@mcp.tool()
+async def lb_olt_test(olt_id: str) -> str:
+    """Test koneksi OLT."""
+    return await _request("POST", f"/api/olt/{olt_id}/test")
+
+
+@mcp.tool()
+async def lb_olt_ztp_list(olt_id: str) -> str:
+    """Daftar konfigurasi ZTP (zero-touch provisioning) OLT."""
+    return await _request("GET", f"/api/olt/{olt_id}/ztp")
+
+
+@mcp.tool()
+async def lb_olt_ztp_create(
+    olt_id: str, pon_port: str, router_id: str, package_id: str,
+    vlan_id: str = "", line_profile: str = "", srv_profile: str = "",
+    omci_mode: str = "", enable_hotspot: bool = False,
+) -> str:
+    """TAMBAH konfigurasi ZTP ONT baru di OLT."""
+    body: dict = {"ponPort": pon_port, "routerId": router_id, "packageId": package_id, "enableHotspot": enable_hotspot}
+    if vlan_id: body["vlanId"] = vlan_id
+    if line_profile: body["lineProfile"] = line_profile
+    if srv_profile: body["srvProfile"] = srv_profile
+    if omci_mode: body["omciMode"] = omci_mode
+    return await _request("POST", f"/api/olt/{olt_id}/ztp", body)
+
+
+# ── Finance Tambahan ───────────────────────────────────
+
+@mcp.tool()
+async def lb_finance_yearly() -> str:
+    """Laporan keuangan tahun berjalan."""
+    return await _request("GET", "/api/finance/report/yearly")
+
+
+@mcp.tool()
+async def lb_finance_overview() -> str:
+    """Ringkasan pembukuan kas (pemasukan vs pengeluaran)."""
+    return await _request("GET", "/api/finance")
+
+
+# ── Changelog & Subscription ───────────────────────────
+
+@mcp.tool()
+async def lb_changelog() -> str:
+    """Riwayat perubahan sistem LightBill."""
+    return await _request("GET", "/api/changelog")
+
+
+@mcp.tool()
+async def lb_tenant_subscription() -> str:
+    """Status subscription tenant."""
+    return await _request("GET", "/api/tenant/subscription")
+
+
+def main():
+    mcp.run(transport="stdio")  # WAJIB explicit untuk Hermes
+
+
+if __name__ == "__main__":
+    main()

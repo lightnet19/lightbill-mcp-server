@@ -1,0 +1,8 @@
+#!/bin/bash
+# LightBill MCP Server — shell wrapper (WAJIB untuk FastMCP + Hermes)
+# Copy ke run.sh dan isi LIGHTBILL_API_KEY (jangan commit run.sh berisi key!)
+cd "$(dirname "$0")"
+export PYTHONUNBUFFERED=1
+export LIGHTBILL_BASE_URL="${LIGHTBILL_BASE_URL:-https://lightbill.my.id}"
+export LIGHTBILL_API_KEY="${LIGHTBILL_API_KEY:-}"
+exec python3 -m lightbill_mcp_server
