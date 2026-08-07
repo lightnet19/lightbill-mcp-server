@@ -2,7 +2,7 @@
 LightBill MCP Server — akses API LightBill (ISP billing) untuk AI agents.
 
 Autentikasi via header X-AI-Key (AI_API_KEY di .env LightBill).
-Base URL: https://lightbill.my.id
+Base URL: https://your-lightbill-domain.com
 """
 import json
 import os
@@ -12,7 +12,7 @@ from fastmcp import FastMCP, settings as fastmcp_settings
 fastmcp_settings.show_server_banner = False  # WAJIB untuk Hermes
 mcp = FastMCP("lightbill")
 
-BASE_URL = os.environ.get("LIGHTBILL_BASE_URL", "https://lightbill.my.id")
+BASE_URL = os.environ.get("LIGHTBILL_BASE_URL", "https://your-lightbill-domain.com")
 API_KEY = os.environ.get("LIGHTBILL_API_KEY", "")
 
 

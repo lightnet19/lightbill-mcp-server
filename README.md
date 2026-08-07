@@ -70,7 +70,7 @@ Server membaca `LIGHTBILL_API_KEY` dari environment (via `run.sh`). Key dikirim 
 
 ```bash
 # run.sh
-export LIGHTBILL_BASE_URL="https://lightbill.my.id"
+export LIGHTBILL_BASE_URL="https://your-lightbill-domain.com"
 export LIGHTBILL_API_KEY="your-ai-api-key"
 ```
 
