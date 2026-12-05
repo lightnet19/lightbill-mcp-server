@@ -53,7 +53,18 @@ async def test_ont_ids_encoded(api):
 async def test_query_param_not_injectable(api):
     await s.lb_isolir_lookup("budi&admin=1 x#y")
     url = api.calls[0].url
-    assert dict(url.params) == {"q": "budi&admin=1 x#y"}
+    assert dict(url.params) == {"query": "budi&admin=1 x#y"}
+
+
+async def test_empty_filters_not_sent(api):
+    await s.lb_list_customers(search="", status="isolir")
+    assert dict(api.calls[0].url.params) == {"status": "isolir"}
+
+
+async def test_403_hint(api):
+    api.state.update(status=403, json={"error": "Forbidden"})
+    with pytest.raises(ToolError, match="AI_API_PERMISSIONS"):
+        await s.lb_customer_delete("c1")
 
 
 async def test_secrets_redacted(api):
