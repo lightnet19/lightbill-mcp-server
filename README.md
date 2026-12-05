@@ -81,6 +81,8 @@ Hermes: `hermes mcp add lightbill --command "$(pwd)/run.sh"`
 > **Perubahan sejak 0.1.3:** secara default hanya **57 tool baca** yang aktif. Untuk perilaku lama (134 tool),
 > set `LIGHTBILL_READ_ONLY=0 LIGHTBILL_ALLOW_ADMIN=1 LIGHTBILL_ENABLE_RAW_API=1`. Sebaiknya jangan; aktifkan seperlunya.
 
+Pada tool *update*, parameter yang tidak diisi (`None`) tidak dikirim, sedangkan `0`, `0.0`, dan `""` dikirim apa adanya (mis. harga paket `0`, komisi `0`, mengosongkan catatan). Parameter enum (role, status, prioritas, dll.) dan periode (`YYYY-MM`) divalidasi sebelum request dikirim.
+
 Setiap tool membawa MCP annotations (`readOnlyHint`, `destructiveHint`) agar client dapat meminta konfirmasi otomatis.
 
 ## 🛠️ Daftar Tools (134)
