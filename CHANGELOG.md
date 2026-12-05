@@ -16,8 +16,10 @@ Acuan: LightBill `74af96e` (2026-12-02). Versi 0.1.3 tidak pernah dirilis; isiny
 - **Default read-only.** Hanya 61 tool baca yang aktif. Tool tulis butuh `LIGHTBILL_READ_ONLY=0`; tool tingkat *admin*
   (hapus, uang, kredensial, hak akses, aksi massal) butuh tambahan `LIGHTBILL_ALLOW_ADMIN=1`; `lb_api_get`/`lb_api_post`
   butuh `LIGHTBILL_ENABLE_RAW_API=1`. Untuk perilaku lama: set ketiganya.
-- **Tool dihapus** (aksi khusus owner; `lib/auth.ts` menolaknya untuk AI key):
-  `lb_payment_gateway_set`, `lb_backup_restore`.
+- **Tool dihapus:** `lb_backup_restore` (endpoint-nya menerima unggahan file multipart dan khusus owner).
+- **`lb_payment_gateway_set` pindah ke tingkat *owner*** (opt-in; `lib/auth.ts` menolaknya untuk AI key):
+  butuh `LIGHTBILL_READ_ONLY=0`, `LIGHTBILL_ALLOW_ADMIN=1`, `LIGHTBILL_ENABLE_OWNER_TOOLS=1`, dan `LIGHTBILL_OWNER_TOKEN`.
+  `payment_gateway` kini `none` / `midtrans` / `xendit` / `tripay` / `duitku` / `simulator`.
 - **Tool diganti nama:** `lb_payment_gateway_settings` → `lb_tenant_settings`.
 - **`lb_router_test`:** parameter `host`/`port` diganti `router_id` (menguji router tersimpan lewat `GET /api/routers/test?id=`).
 - **Nilai enum berubah:**
@@ -93,6 +95,9 @@ mengosongkan catatan). Parameter yang tidak diisi (`None`) tidak dikirim.
 
 ### Ditambahkan
 
+- Tingkat akses **owner**: token owner (`LIGHTBILL_OWNER_TOKEN`) hanya dikirim oleh tool tier owner, sebagai
+  `Authorization: Bearer`; tidak pernah dipakai sebagai cadangan saat AI key mendapat 403, sehingga `AI_API_PERMISSIONS`
+  tetap mengikat tool lain. Tidak ada login username/password (menghindari password di environment, 2FA, dan login berulang).
 - Tool baru: `lb_list_olts`, `lb_router_pppoe_traffic`, `lb_router_sync_action` (push / fix / import),
   `lb_router_delete_pppoe_secret`, `lb_tenant_settings`.
 - Filter pada tool daftar: pelanggan, tagihan, staf, tiket, job, chat, absensi, pengeluaran, perangkat dan bahan inventaris.
@@ -103,12 +108,12 @@ mengosongkan catatan). Parameter yang tidak diisi (`None`) tidak dikirim.
 - `scripts/sync_lightbill.py`: memverifikasi method + path tiap tool terhadap repo LightBill dan membangkitkan `permissions.py`.
 - `scripts/live_check.py`: memanggil seluruh tool terhadap LightBill yang berjalan (instans uji).
 - Validasi skema sebelum request: `Literal` untuk enum, pola `YYYY-MM` / `YYYY-MM-DD`, rentang VLAN, panjang password.
-- Console script `lightbill-mcp-server` (diperlukan oleh `uvx` / MCP Registry); suite tes `pytest` (103 tes, termasuk pemeriksaan README dan CHANGELOG).
+- Console script `lightbill-mcp-server` (diperlukan oleh `uvx` / MCP Registry); suite tes `pytest` (111 tes, termasuk pemeriksaan README dan CHANGELOG).
 
 ### Diverifikasi
 
-- `scripts/sync_lightbill.py`: 136/136 tool cocok dengan route dan policy LightBill `74af96e`.
-- `scripts/live_check.py` terhadap LightBill lokal (seed demo, MikroTik simulasi): 136/136 tool terpanggil, 126 lulus.
+- `scripts/sync_lightbill.py`: 137/137 tool cocok dengan route dan policy LightBill `74af96e`.
+- `scripts/live_check.py` terhadap LightBill lokal (seed demo, MikroTik simulasi): 136/136 tool non-owner terpanggil, 126 lulus.
   10 lainnya gagal karena kondisi uji (ID fiktif → 404/409, WhatsApp tak terhubung, sesi RADIUS kosong, secret sudah ada)
   dan satu bug backend: `DELETE /api/customers` → HTTP 500 bila pelanggan masih punya tagihan (error foreign key tidak ditangani).
 

@@ -34,6 +34,7 @@ TemplateType = Literal["invoice", "reminder", "isolir", "aktivasi", "custom"]
 AttendanceType = Literal["in", "out"]                                          # in = masuk, out = pulang
 VoucherMode = Literal["vc", "up"]
 VoucherChars = Literal["lower", "upper", "upplow", "num", "mix", "mix1", "mix2"]
+PaymentGateway = Literal["none", "midtrans", "xendit", "tripay", "duitku", "simulator"]  # Tenant.paymentGateway
 Priority = Literal["LOW", "NORMAL", "HIGH", "URGENT"]
 TicketCategory = Literal["GANGGUAN", "TAGIHAN", "MUTASI", "GANTI_PASSWORD", "LAINNYA"]
 TicketStatus = Literal["OPEN", "IN_PROGRESS", "PENDING", "RESOLVED", "CLOSED"]
@@ -1243,6 +1244,42 @@ async def lb_tenant_update(name: str = "", address: str | None = None, phone: st
 async def lb_tenant_subscription() -> str:
     """Status langganan tenant."""
     return await _request("GET", "/api/tenant/subscription")
+
+
+@tool("owner")
+async def lb_payment_gateway_set(payment_gateway: PaymentGateway | None = None,
+                                 midtrans_client_key: str | None = None,
+                                 midtrans_server_key: str | None = None,
+                                 midtrans_is_production: bool | None = None,
+                                 xendit_api_key: str | None = None,
+                                 xendit_callback_token: str | None = None,
+                                 tripay_api_key: str | None = None,
+                                 tripay_private_key: str | None = None,
+                                 tripay_merchant_code: str | None = None,
+                                 tripay_is_production: bool | None = None,
+                                 duitku_api_key: str | None = None,
+                                 duitku_merchant_code: str | None = None,
+                                 duitku_is_production: bool | None = None) -> str:
+    """UBAH pengaturan payment gateway — menentukan ke mana uang pelanggan masuk. Khusus owner:
+    memakai LIGHTBILL_OWNER_TOKEN, bukan AI key. WAJIB minta konfirmasi pengguna dan sebutkan
+    perubahannya. Isi hanya field yang mau diubah (kosong = tidak diubah)."""
+    body = _put({},
+                paymentGateway=payment_gateway,
+                midtransClientKey=midtrans_client_key,
+                midtransServerKey=midtrans_server_key,
+                midtransIsProduction=midtrans_is_production,
+                xenditApiKey=xendit_api_key,
+                xenditCallbackToken=xendit_callback_token,
+                tripayApiKey=tripay_api_key,
+                tripayPrivateKey=tripay_private_key,
+                tripayMerchantCode=tripay_merchant_code,
+                tripayIsProduction=tripay_is_production,
+                duitkuApiKey=duitku_api_key,
+                duitkuMerchantCode=duitku_merchant_code,
+                duitkuIsProduction=duitku_is_production)
+    if not body:
+        raise ToolError("Tidak ada field yang diubah.")
+    return await _request("PUT", "/api/tenant", body, owner=True)
 
 
 @tool("read")

@@ -94,6 +94,7 @@ TOOL_PERMISSIONS: dict[str, str] = {
     "lb_package_create": "MANAGE_BILLING",
     "lb_package_delete": "MANAGE_BILLING",
     "lb_package_update": "MANAGE_BILLING",
+    "lb_payment_gateway_set": "MANAGE_SETTINGS + MANAGE_PAYMENT_SETTINGS (khusus owner)",
     "lb_payment_verification_approve": "VERIFY_PAYMENTS",
     "lb_payment_verification_list": "VERIFY_PAYMENTS",
     "lb_payment_verification_reject": "VERIFY_PAYMENTS",

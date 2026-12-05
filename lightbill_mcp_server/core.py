@@ -78,12 +78,24 @@ def _clean_params(params: dict | None) -> dict | None:
     return out or None
 
 
-async def _call(method: str, path: str, body: dict | None = None, params: dict | None = None):
-    """Panggilan mentah. Mengembalikan data JSON (tanpa redaksi) atau teks. Status >= 400 → ToolError."""
+def _auth_headers(owner: bool) -> dict:
+    """Header autentikasi. Sesi owner HANYA dipakai bila diminta eksplisit oleh tool tier `owner`;
+    tidak pernah sebagai cadangan saat AI key ditolak (agar AI_API_PERMISSIONS tetap mengikat)."""
+    if owner:
+        token = os.environ.get("LIGHTBILL_OWNER_TOKEN", "").strip()
+        if not token:
+            raise ToolError("LIGHTBILL_OWNER_TOKEN belum di-set (diperlukan untuk aksi khusus owner).")
+        return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     api_key = os.environ.get("LIGHTBILL_API_KEY", "")
     if not api_key:
         raise ToolError("LIGHTBILL_API_KEY belum di-set")
-    kwargs: dict = {"headers": {"X-AI-Key": api_key, "Content-Type": "application/json"}}
+    return {"X-AI-Key": api_key, "Content-Type": "application/json"}
+
+
+async def _call(method: str, path: str, body: dict | None = None, params: dict | None = None,
+                owner: bool = False):
+    """Panggilan mentah. Mengembalikan data JSON (tanpa redaksi) atau teks. Status >= 400 → ToolError."""
+    kwargs: dict = {"headers": _auth_headers(owner)}
     params = _clean_params(params)
     if params:
         kwargs["params"] = params
@@ -101,7 +113,10 @@ async def _call(method: str, path: str, body: dict | None = None, params: dict |
         data = r.text[:500]
     if r.status_code >= 400:
         detail = json.dumps(_redact(data), ensure_ascii=False) if not isinstance(data, str) else data
-        hint = " (izin AI key kurang: tambahkan di AI_API_PERMISSIONS LightBill)" if r.status_code == 403 else ""
+        hint = ""
+        if r.status_code in (401, 403):
+            hint = (" (token owner ditolak/kedaluwarsa: buat ulang LIGHTBILL_OWNER_TOKEN)" if owner
+                    else " (izin AI key kurang: tambahkan di AI_API_PERMISSIONS LightBill)" if r.status_code == 403 else "")
         raise ToolError(f"HTTP {r.status_code}{hint}: {detail[:1000]}")
     return data
 
@@ -113,9 +128,10 @@ def _format(data) -> str:
     return text
 
 
-async def _request(method: str, path: str, body: dict | None = None, params: dict | None = None) -> str:
+async def _request(method: str, path: str, body: dict | None = None, params: dict | None = None,
+                   owner: bool = False) -> str:
     """Panggil API LightBill dan kembalikan JSON terformat (field rahasia disamarkan)."""
-    return _format(await _call(method, path, body, params))
+    return _format(await _call(method, path, body, params, owner))
 
 
 # ── Helper update (banyak endpoint LightBill bersifat full-replace) ──
@@ -150,6 +166,8 @@ def _carry(current: dict, *keys: str) -> dict:
 # write : mengubah data operasional  → butuh LIGHTBILL_READ_ONLY=0
 # admin : destruktif, uang, kredensial, hak akses, aksi massal
 #         → butuh LIGHTBILL_READ_ONLY=0 DAN LIGHTBILL_ALLOW_ADMIN=1
+# owner : aksi khusus owner (mis. payment gateway). Butuh READ_ONLY=0, ALLOW_ADMIN=1,
+#         LIGHTBILL_ENABLE_OWNER_TOOLS=1 DAN LIGHTBILL_OWNER_TOKEN; hanya tool ini yang memakai token owner.
 # raw   : lb_api_get / lb_api_post → butuh LIGHTBILL_ENABLE_RAW_API=1 (plus tingkat masing-masing)
 
 TIERS: dict[str, str] = {}
@@ -165,12 +183,18 @@ def _tier_enabled(tier: str) -> bool:
         return True
     if _flag("LIGHTBILL_READ_ONLY", "1"):
         return False
-    return tier == "write" or _flag("LIGHTBILL_ALLOW_ADMIN", "0")
+    if tier == "write":
+        return True
+    if not _flag("LIGHTBILL_ALLOW_ADMIN", "0"):
+        return False
+    if tier == "owner":
+        return _flag("LIGHTBILL_ENABLE_OWNER_TOOLS", "0") and bool(os.environ.get("LIGHTBILL_OWNER_TOKEN", "").strip())
+    return True
 
 
 def tool(tier: str, raw: bool = False):
     """Daftarkan tool sesuai tingkat akses, dengan annotations MCP dan izin LightBill di deskripsi."""
-    if tier not in ("read", "write", "admin"):
+    if tier not in ("read", "write", "admin", "owner"):
         raise ValueError(f"tingkat tidak dikenal: {tier}")
 
     def deco(fn):
@@ -183,7 +207,7 @@ def tool(tier: str, raw: bool = False):
         perm = TOOL_PERMISSIONS[name]  # KeyError = tool belum dipetakan ke route-policy LightBill
         if not _tier_enabled(tier):
             return fn
-        annotations = {"readOnlyHint": tier == "read", "destructiveHint": tier == "admin", "openWorldHint": False}
+        annotations = {"readOnlyHint": tier == "read", "destructiveHint": tier in ("admin", "owner"), "openWorldHint": False}
         if tier == "read":
             annotations["idempotentHint"] = True
         description = (fn.__doc__ or "").strip() + f"\n\nIzin LightBill: {perm}"

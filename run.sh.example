@@ -8,6 +8,8 @@ export LIGHTBILL_API_KEY="${LIGHTBILL_API_KEY:-}"
 # Default: read-only. Aktifkan tahap berikutnya hanya bila perlu (lihat README):
 # export LIGHTBILL_READ_ONLY=0          # izinkan tool tulis
 # export LIGHTBILL_ALLOW_ADMIN=1        # izinkan tool destruktif/kredensial (butuh READ_ONLY=0)
+# export LIGHTBILL_ENABLE_OWNER_TOOLS=1  # tool owner (payment gateway); butuh READ_ONLY=0, ALLOW_ADMIN=1
+# export LIGHTBILL_OWNER_TOKEN=""        # JWT owner berumur pendek; JANGAN disimpan permanen
 PY="$PWD/venv/bin/python"
 [ -x "$PY" ] || PY="$(command -v python3)"
 exec "$PY" -m lightbill_mcp_server
