@@ -6,34 +6,90 @@ Base URL: https://your-lightbill-domain.com
 """
 import json
 import os
+import re
+from urllib.parse import quote, urlparse
+
 import httpx
 from fastmcp import FastMCP, settings as fastmcp_settings
+from fastmcp.exceptions import ToolError
 
 fastmcp_settings.show_server_banner = False  # WAJIB untuk Hermes
 mcp = FastMCP("lightbill")
 
-BASE_URL = os.environ.get("LIGHTBILL_BASE_URL", "https://your-lightbill-domain.com")
-API_KEY = os.environ.get("LIGHTBILL_API_KEY", "")
+DEFAULT_BASE_URL = "https://your-lightbill-domain.com"
+MAX_BODY_CHARS = 200_000  # batas ukuran respons yang dikembalikan ke LLM
+_SECRET_KEY = re.compile(
+    r"pass(word|wd)?|secret|private.?key|api.?key|token|enable.?pass|authorization",
+    re.IGNORECASE,
+)
+_client: httpx.AsyncClient | None = None
 
 
-def _headers() -> dict:
-    return {"X-AI-Key": API_KEY, "Content-Type": "application/json"}
+def _q(value) -> str:
+    """Encode satu segmen path agar ID tidak bisa keluar dari rute (../, ?, #, /)."""
+    v = str(value)
+    if v in ("", ".", ".."):
+        raise ToolError("ID tidak valid.")
+    return quote(v, safe="")
 
 
-async def _request(method: str, path: str, body: dict | None = None) -> str:
-    """Generic HTTP call ke API LightBill."""
-    if not API_KEY:
-        return json.dumps({"error": "LIGHTBILL_API_KEY belum di-set"}, ensure_ascii=False)
-    url = f"{BASE_URL}{path}"
-    async with httpx.AsyncClient(timeout=60) as c:
-        if method == "GET":
-            r = await c.get(url, headers=_headers())
-        else:
-            r = await c.request(method, url, headers=_headers(), json=body or {})
+def _base_url() -> str:
+    """Baca & validasi LIGHTBILL_BASE_URL. https wajib kecuali localhost / ALLOW_INSECURE=1."""
+    url = os.environ.get("LIGHTBILL_BASE_URL", DEFAULT_BASE_URL).strip().rstrip("/")
+    u = urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ToolError("LIGHTBILL_BASE_URL tidak valid (harus berupa URL http/https).")
+    local = u.hostname in ("localhost", "127.0.0.1", "::1")
+    if u.scheme == "http" and not local and os.environ.get("LIGHTBILL_ALLOW_INSECURE") != "1":
+        raise ToolError("LIGHTBILL_BASE_URL memakai http: API key akan terkirim tanpa enkripsi. "
+                        "Gunakan https, atau set LIGHTBILL_ALLOW_INSECURE=1 bila disengaja.")
+    return url
+
+
+def _redact(obj):
+    """Samarkan nilai field rahasia (password, token, API key...) sebelum sampai ke LLM."""
+    if isinstance(obj, dict):
+        return {k: ("***REDACTED***" if _SECRET_KEY.search(str(k)) and v not in (None, "", False)
+                    else _redact(v)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_redact(i) for i in obj]
+    return obj
+
+
+def _get_client() -> httpx.AsyncClient:
+    global _client
+    if _client is None or _client.is_closed:
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=10), follow_redirects=False)
+    return _client
+
+
+async def _request(method: str, path: str, body: dict | None = None, params: dict | None = None) -> str:
+    """HTTP call ke API LightBill. Status >= 400 dan kegagalan jaringan menjadi ToolError."""
+    api_key = os.environ.get("LIGHTBILL_API_KEY", "")
+    if not api_key:
+        raise ToolError("LIGHTBILL_API_KEY belum di-set")
+    url = _base_url() + path
+    headers = {"X-AI-Key": api_key, "Content-Type": "application/json"}
+    kwargs: dict = {"headers": headers}
+    if params:
+        kwargs["params"] = params
+    if method != "GET":
+        kwargs["json"] = body if body is not None else {}
     try:
-        return json.dumps(r.json(), indent=2, ensure_ascii=False)
-    except Exception:
-        return f"HTTP {r.status_code}: {r.text[:500]}"
+        r = await _get_client().request(method, url, **kwargs)
+    except httpx.TimeoutException:
+        raise ToolError("Permintaan ke LightBill timeout.") from None
+    except httpx.HTTPError as e:
+        raise ToolError(f"Gagal terhubung ke LightBill ({type(e).__name__}).") from None
+    try:
+        text = json.dumps(_redact(r.json()), indent=2, ensure_ascii=False)
+    except ValueError:
+        text = r.text[:500]
+    if len(text) > MAX_BODY_CHARS:
+        text = text[:MAX_BODY_CHARS] + f"\n…[dipotong: respons >{MAX_BODY_CHARS} karakter]"
+    if r.status_code >= 400:
+        raise ToolError(f"HTTP {r.status_code}: {text[:1000]}")
+    return text
 
 
 # ── Dashboard & Pelanggan ──────────────────────────────
@@ -53,13 +109,13 @@ async def lb_list_customers() -> str:
 @mcp.tool()
 async def lb_customer_sessions(customer_id: str) -> str:
     """Sesi PPPoE/aktif pelanggan tertentu di router."""
-    return await _request("GET", f"/api/customers/{customer_id}/sessions")
+    return await _request("GET", f"/api/customers/{_q(customer_id)}/sessions")
 
 
 @mcp.tool()
 async def lb_customer_usage(customer_id: str) -> str:
     """Pemakaian bandwidth pelanggan tertentu."""
-    return await _request("GET", f"/api/customers/{customer_id}/usage")
+    return await _request("GET", f"/api/customers/{_q(customer_id)}/usage")
 
 
 # ── Billing & Tagihan ──────────────────────────────────
@@ -93,7 +149,7 @@ async def lb_list_routers() -> str:
 @mcp.tool()
 async def lb_router_sync(router_id: str) -> str:
     """Sinkronisasi data PPPoE dari router MikroTik ke LightBill."""
-    return await _request("POST", f"/api/routers/{router_id}/sync")
+    return await _request("POST", f"/api/routers/{_q(router_id)}/sync")
 
 
 @mcp.tool()
@@ -144,24 +200,32 @@ async def lb_finance_daily() -> str:
 
 # ── Generic ────────────────────────────────────────────
 
+def _raw_path(path: str) -> str:
+    """Validasi path untuk tool generik: hanya /api/..., tanpa traversal/skema/fragment."""
+    if not path.startswith("/"):
+        path = "/" + path
+    if (not path.startswith("/api/") or ".." in path or "#" in path or "//" in path
+            or "\\" in path or any(ord(c) < 32 for c in path)):
+        raise ToolError("path harus berawalan /api/ dan tidak boleh memuat '..', '//', '#', atau '\\'.")
+    return path
+
+
 @mcp.tool()
 async def lb_api_get(path: str) -> str:
     """Panggil endpoint GET API LightBill apa pun. Contoh path: /api/expenses, /api/hotspot, /api/network/odp."""
-    if not path.startswith("/"):
-        path = "/" + path
-    return await _request("GET", path)
+    return await _request("GET", _raw_path(path))
 
 
 @mcp.tool()
 async def lb_api_post(path: str, body: str) -> str:
     """Panggil endpoint POST API LightBill dengan JSON body. path contoh: /api/whatsapp, /api/routers/[id]/sync."""
-    if not path.startswith("/"):
-        path = "/" + path
     try:
         data = json.loads(body) if body.strip() else {}
     except json.JSONDecodeError:
-        return json.dumps({"error": "body bukan JSON valid"}, ensure_ascii=False)
-    return await _request("POST", path, data)
+        raise ToolError("body bukan JSON valid") from None
+    if not isinstance(data, dict):
+        raise ToolError("body harus berupa objek JSON")
+    return await _request("POST", _raw_path(path), data)
 
 
 # ── CRUD Pelanggan ─────────────────────────────────────
@@ -382,31 +446,31 @@ async def lb_olt_update(
     if port: body["port"] = port
     if protocol: body["protocol"] = protocol
     if is_active is not None: body["isActive"] = is_active
-    return await _request("PUT", f"/api/olt/{olt_id}", body)
+    return await _request("PUT", f"/api/olt/{_q(olt_id)}", body)
 
 
 @mcp.tool()
 async def lb_olt_delete(olt_id: str) -> str:
     """HAPUS perangkat OLT. Tidak bisa dibatalkan!"""
-    return await _request("DELETE", f"/api/olt/{olt_id}")
+    return await _request("DELETE", f"/api/olt/{_q(olt_id)}")
 
 
 @mcp.tool()
 async def lb_olt_ont_list(olt_id: str) -> str:
     """Daftar ONT/ONU pelanggan pada satu OLT."""
-    return await _request("GET", f"/api/olt/{olt_id}/ont")
+    return await _request("GET", f"/api/olt/{_q(olt_id)}/ont")
 
 
 @mcp.tool()
 async def lb_olt_ont_reboot(olt_id: str, ont_id: str) -> str:
     """REBOOT ONT/ONU pelanggan jarak jauh dari OLT."""
-    return await _request("POST", f"/api/olt/{olt_id}/ont/{ont_id}/reboot")
+    return await _request("POST", f"/api/olt/{_q(olt_id)}/ont/{_q(ont_id)}/reboot")
 
 
 @mcp.tool()
 async def lb_olt_discovery(olt_id: str) -> str:
     """Jalankan discovery otomatis ONT baru di OLT."""
-    return await _request("POST", f"/api/olt/{olt_id}/discovery")
+    return await _request("POST", f"/api/olt/{_q(olt_id)}/discovery")
 
 
 # ── Payment Gateway & Pengaturan Tenant ────────────────
@@ -569,7 +633,7 @@ async def lb_hotspot_list() -> str:
 @mcp.tool()
 async def lb_hotspot_batch_detail(batch_id: str) -> str:
     """Detail satu batch voucher (daftar voucher, status used/expired)."""
-    return await _request("GET", f"/api/hotspot/{batch_id}")
+    return await _request("GET", f"/api/hotspot/{_q(batch_id)}")
 
 
 @mcp.tool()
@@ -726,13 +790,13 @@ async def lb_ticket_action(ticket_id: str, action: str, staff_id: str = "") -> s
     """TINDAKAN tiket. action: CLAIM/ASSIGN/RESOLVE/PENDING/CLOSE. ASSIGN butuh staff_id."""
     body: dict = {"action": action}
     if staff_id: body["staffId"] = staff_id
-    return await _request("POST", f"/api/tickets/{ticket_id}/action", body)
+    return await _request("POST", f"/api/tickets/{_q(ticket_id)}/action", body)
 
 
 @mcp.tool()
 async def lb_ticket_message(ticket_id: str, message: str) -> str:
     """Kirim pesan balasan di tiket."""
-    return await _request("POST", f"/api/tickets/{ticket_id}/messages", {"message": message})
+    return await _request("POST", f"/api/tickets/{_q(ticket_id)}/messages", {"message": message})
 
 
 # ── Live Chat Pelanggan ────────────────────────────────
@@ -752,13 +816,13 @@ async def lb_chat_unread() -> str:
 @mcp.tool()
 async def lb_chat_reply(conversation_id: str, message: str) -> str:
     """Balas chat pelanggan."""
-    return await _request("POST", f"/api/chat/{conversation_id}", {"message": message})
+    return await _request("POST", f"/api/chat/{_q(conversation_id)}", {"message": message})
 
 
 @mcp.tool()
 async def lb_chat_resolve(conversation_id: str) -> str:
     """Tandai chat selesai (resolve)."""
-    return await _request("PUT", f"/api/chat/{conversation_id}", {"action": "resolve"})
+    return await _request("PUT", f"/api/chat/{_q(conversation_id)}", {"action": "resolve"})
 
 
 # ── Job / Tugas Lapangan ───────────────────────────────
@@ -914,13 +978,13 @@ async def lb_inventory_device_update(device_id: str, category: str = "", brand: 
     if brand: body["brand"] = brand
     if model: body["model"] = model
     if notes: body["notes"] = notes
-    return await _request("PUT", f"/api/inventory/devices/{device_id}", body)
+    return await _request("PUT", f"/api/inventory/devices/{_q(device_id)}", body)
 
 
 @mcp.tool()
 async def lb_inventory_device_delete(device_id: str) -> str:
     """HAPUS perangkat inventaris."""
-    return await _request("DELETE", f"/api/inventory/devices/{device_id}")
+    return await _request("DELETE", f"/api/inventory/devices/{_q(device_id)}")
 
 
 @mcp.tool()
@@ -941,7 +1005,7 @@ async def lb_inventory_consumable_create(category: str, name: str, quantity: int
 @mcp.tool()
 async def lb_inventory_consumable_adjust(consumable_id: str, quantity: int) -> str:
     """SESUAIKAN stok bahan (tambah/kurangi). quantity bisa negatif."""
-    return await _request("POST", f"/api/inventory/consumables/{consumable_id}/adjust", {"quantity": quantity})
+    return await _request("POST", f"/api/inventory/consumables/{_q(consumable_id)}/adjust", {"quantity": quantity})
 
 
 @mcp.tool()
@@ -990,13 +1054,13 @@ async def lb_field_registrations() -> str:
 @mcp.tool()
 async def lb_field_registration_approve(registration_id: str) -> str:
     """SETUJUI registrasi lapangan → jadikan pelanggan."""
-    return await _request("POST", f"/api/field-registration/{registration_id}/approve")
+    return await _request("POST", f"/api/field-registration/{_q(registration_id)}/approve")
 
 
 @mcp.tool()
 async def lb_field_registration_reject(registration_id: str) -> str:
     """TOLAK registrasi lapangan."""
-    return await _request("POST", f"/api/field-registration/{registration_id}/reject")
+    return await _request("POST", f"/api/field-registration/{_q(registration_id)}/reject")
 
 
 # ── Isolir Lookup ──────────────────────────────────────
@@ -1004,7 +1068,7 @@ async def lb_field_registration_reject(registration_id: str) -> str:
 @mcp.tool()
 async def lb_isolir_lookup(query: str) -> str:
     """Cari info isolir pelanggan (nomor/username/nama)."""
-    return await _request("GET", f"/api/isolir/lookup?q={query}")
+    return await _request("GET", "/api/isolir/lookup", params={"q": query})
 
 
 # ── Radius Sessions ────────────────────────────────────
@@ -1038,43 +1102,43 @@ async def lb_radius_reset_fup(session_id: str) -> str:
 @mcp.tool()
 async def lb_router_traffic(router_id: str) -> str:
     """Traffic real-time router MikroTik."""
-    return await _request("GET", f"/api/routers/{router_id}/traffic")
+    return await _request("GET", f"/api/routers/{_q(router_id)}/traffic")
 
 
 @mcp.tool()
 async def lb_router_resource(router_id: str) -> str:
     """Resource router (CPU, RAM, disk, uptime)."""
-    return await _request("GET", f"/api/routers/{router_id}/resource")
+    return await _request("GET", f"/api/routers/{_q(router_id)}/resource")
 
 
 @mcp.tool()
 async def lb_router_syslog(router_id: str) -> str:
     """Log sistem router."""
-    return await _request("GET", f"/api/routers/{router_id}/syslog")
+    return await _request("GET", f"/api/routers/{_q(router_id)}/syslog")
 
 
 @mcp.tool()
 async def lb_router_ip_pools(router_id: str) -> str:
     """Daftar IP pool router."""
-    return await _request("GET", f"/api/routers/{router_id}/ip-pools")
+    return await _request("GET", f"/api/routers/{_q(router_id)}/ip-pools")
 
 
 @mcp.tool()
 async def lb_router_ping_stats(router_id: str) -> str:
     """Statistik ping router."""
-    return await _request("GET", f"/api/routers/{router_id}/ping-stats")
+    return await _request("GET", f"/api/routers/{_q(router_id)}/ping-stats")
 
 
 @mcp.tool()
 async def lb_router_top_consumers(router_id: str) -> str:
     """Top konsumen bandwidth router."""
-    return await _request("GET", f"/api/routers/{router_id}/top-consumers")
+    return await _request("GET", f"/api/routers/{_q(router_id)}/top-consumers")
 
 
 @mcp.tool()
 async def lb_router_active_sessions(router_id: str) -> str:
     """Sesi PPPoE aktif di router."""
-    return await _request("GET", f"/api/routers/{router_id}/active")
+    return await _request("GET", f"/api/routers/{_q(router_id)}/active")
 
 
 # ── OLT Detail ─────────────────────────────────────────
@@ -1089,31 +1153,31 @@ async def lb_olt_ont_create(olt_id: str, sn: str, pon_port: str, onu_id: str = "
     if line_profile: body["lineProfile"] = line_profile
     if srv_profile: body["srvProfile"] = srv_profile
     if customer_id: body["customerId"] = customer_id
-    return await _request("POST", f"/api/olt/{olt_id}/ont", body)
+    return await _request("POST", f"/api/olt/{_q(olt_id)}/ont", body)
 
 
 @mcp.tool()
 async def lb_olt_ont_delete(olt_id: str, ont_id: str) -> str:
     """HAPUS ONT dari OLT."""
-    return await _request("DELETE", f"/api/olt/{olt_id}/ont/{ont_id}")
+    return await _request("DELETE", f"/api/olt/{_q(olt_id)}/ont/{_q(ont_id)}")
 
 
 @mcp.tool()
 async def lb_olt_ont_history(olt_id: str, ont_id: str) -> str:
     """Riwayat status ONT."""
-    return await _request("GET", f"/api/olt/{olt_id}/ont/{ont_id}/history")
+    return await _request("GET", f"/api/olt/{_q(olt_id)}/ont/{_q(ont_id)}/history")
 
 
 @mcp.tool()
 async def lb_olt_test(olt_id: str) -> str:
     """Test koneksi OLT."""
-    return await _request("POST", f"/api/olt/{olt_id}/test")
+    return await _request("POST", f"/api/olt/{_q(olt_id)}/test")
 
 
 @mcp.tool()
 async def lb_olt_ztp_list(olt_id: str) -> str:
     """Daftar konfigurasi ZTP (zero-touch provisioning) OLT."""
-    return await _request("GET", f"/api/olt/{olt_id}/ztp")
+    return await _request("GET", f"/api/olt/{_q(olt_id)}/ztp")
 
 
 @mcp.tool()
@@ -1128,7 +1192,7 @@ async def lb_olt_ztp_create(
     if line_profile: body["lineProfile"] = line_profile
     if srv_profile: body["srvProfile"] = srv_profile
     if omci_mode: body["omciMode"] = omci_mode
-    return await _request("POST", f"/api/olt/{olt_id}/ztp", body)
+    return await _request("POST", f"/api/olt/{_q(olt_id)}/ztp", body)
 
 
 # ── Finance Tambahan ───────────────────────────────────
