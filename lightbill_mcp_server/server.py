@@ -7,11 +7,13 @@ Base URL: https://your-lightbill-domain.com
 import json
 import os
 import re
+from typing import Annotated, Literal
 from urllib.parse import quote, urlparse
 
 import httpx
 from fastmcp import FastMCP, settings as fastmcp_settings
 from fastmcp.exceptions import ToolError
+from pydantic import Field
 
 fastmcp_settings.show_server_banner = False  # WAJIB untuk Hermes
 mcp = FastMCP(
@@ -23,6 +25,25 @@ mcp = FastMCP(
         "Untuk aksi yang mengubah data, uang, atau layanan pelanggan, minta konfirmasi pengguna terlebih dahulu."
     ),
 )
+
+# Enum yang terdokumentasi pada API LightBill (muncul sebagai enum di JSON Schema tool)
+Role = Literal["owner", "admin", "noc", "kasir", "teknisi", "reseller"]
+PayMethod = Literal["tunai", "transfer", "qris"]
+RouterVersion = Literal["v6", "v7"]
+ConnMode = Literal["auto", "ssh", "api", "webfig"]
+OltProtocol = Literal["telnet", "ssh"]
+PackageType = Literal["pppoe", "hotspot"]
+TemplateType = Literal["reminder", "isolir", "aktivasi"]
+AttendanceType = Literal["masuk", "pulang"]
+VoucherMode = Literal["vc", "up"]
+Priority = Literal["low", "normal", "high", "urgent"]
+TicketAction = Literal["CLAIM", "ASSIGN", "RESOLVE", "PENDING", "CLOSE"]
+JobType = Literal["instalasi", "perbaikan", "survey"]
+JobStatus = Literal["open", "in_progress", "done", "cancelled"]
+ReturnStatus = Literal["ready", "repair", "retired"]
+Gateway = Literal["tripay", "duitku", "midtrans", "xendit"]
+Period = Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="Format YYYY-MM")]
+OptPeriod = Annotated[str, Field(pattern=r"^(\d{4}-(0[1-9]|1[0-2]))?$", description="YYYY-MM; kosong = bulan berjalan")]
 
 DEFAULT_BASE_URL = "https://your-lightbill-domain.com"
 MAX_BODY_CHARS = 200_000  # batas ukuran respons yang dikembalikan ke LLM
@@ -448,10 +469,10 @@ async def lb_customer_update(
     phone: str = "",
     package_id: str = "",
     router_id: str = "",
-    address: str = "",
+    address: str | None = None,
     status: str = "",
     payment_type: str = "",
-    notes: str = "",
+    notes: str | None = None,
 ) -> str:
     """EDIT data pelanggan. Hanya isi field yang mau diubah; customer_id wajib."""
     body: dict = {"id": customer_id}
@@ -459,10 +480,10 @@ async def lb_customer_update(
     if phone: body["phone"] = phone
     if package_id: body["packageId"] = package_id
     if router_id: body["routerId"] = router_id
-    if address: body["address"] = address
+    if address is not None: body["address"] = address
     if status: body["status"] = status
     if payment_type: body["paymentType"] = payment_type
-    if notes: body["notes"] = notes
+    if notes is not None: body["notes"] = notes
     return await _request("PUT", "/api/customers", body)
 
 
@@ -493,13 +514,13 @@ async def lb_staff_list() -> str:
 
 
 @tool
-async def lb_staff_create(name: str, username: str, password: str, role: str) -> str:
+async def lb_staff_create(name: str, username: str, password: str, role: Role) -> str:
     """TAMBAH karyawan. role: owner, admin, noc, kasir, teknisi, reseller."""
     return await _request("POST", "/api/staff", {"action": "create", "name": name, "username": username, "password": password, "role": role})
 
 
 @tool
-async def lb_staff_update(staff_id: str, name: str = "", username: str = "", role: str = "", password: str = "") -> str:
+async def lb_staff_update(staff_id: str, name: str = "", username: str = "", role: Role | None = None, password: str = "") -> str:
     """EDIT karyawan. staff_id wajib; isi hanya field yang mau diubah."""
     body: dict = {"action": "update", "id": staff_id}
     if name: body["name"] = name
@@ -518,13 +539,13 @@ async def lb_staff_delete(staff_id: str) -> str:
 # ── Pembayaran & Tagihan ───────────────────────────────
 
 @tool
-async def lb_invoice_mark_paid(invoice_id: str, method: str = "tunai", notes: str = "Pembayaran diterima") -> str:
+async def lb_invoice_mark_paid(invoice_id: str, method: PayMethod = "tunai", notes: str = "Pembayaran diterima") -> str:
     """KONFIRMASI tagihan sudah LUNAS (mis. pembayaran tunai). Otomatis reaktivasi pelanggan yang diisolir! method: tunai/transfer/qris."""
     return await _request("PUT", "/api/invoices", {"id": invoice_id, "status": "lunas", "method": method, "notes": notes})
 
 
 @tool
-async def lb_invoice_generate(period: str = "") -> str:
+async def lb_invoice_generate(period: OptPeriod = "") -> str:
     """Generate tagihan bulanan untuk semua pelanggan aktif. period contoh: 2026-08 (kosongkan = bulan berjalan)."""
     body: dict = {"action": "generate"}
     if period: body["period"] = period
@@ -554,8 +575,8 @@ async def lb_payment_verification_reject(verification_id: str, notes: str = "Buk
 @tool
 async def lb_router_create(
     name: str, host: str, username: str, password: str,
-    port: int = 443, version: str = "v7", location: str = "",
-    connection_mode: str = "auto", bridge_url: str = "", notes: str = "",
+    port: int = 443, version: RouterVersion = "v7", location: str = "",
+    connection_mode: ConnMode = "auto", bridge_url: str = "", notes: str = "",
 ) -> str:
     """TAMBAH router MikroTik. version: v6/v7, connection_mode: auto/ssh/api/webfig."""
     body = {
@@ -569,7 +590,7 @@ async def lb_router_create(
 @tool
 async def lb_router_update(
     router_id: str, name: str = "", host: str = "", username: str = "",
-    password: str = "", port: int = 0, version: str = "", location: str = "", notes: str = "",
+    password: str = "", port: int = 0, version: RouterVersion | None = None, location: str | None = None, notes: str | None = None,
 ) -> str:
     """EDIT router MikroTik. router_id wajib; isi hanya field yang mau diubah."""
     body: dict = {"id": router_id}
@@ -579,8 +600,8 @@ async def lb_router_update(
     if password: body["password"] = password
     if port: body["port"] = port
     if version: body["version"] = version
-    if location: body["location"] = location
-    if notes: body["notes"] = notes
+    if location is not None: body["location"] = location
+    if notes is not None: body["notes"] = notes
     return await _request("PUT", "/api/routers", body)
 
 
@@ -604,7 +625,7 @@ async def lb_router_test(host: str = "", port: int = 0) -> str:
 @tool
 async def lb_olt_create(
     name: str, vendor: str, host: str, username: str, password: str,
-    model: str = "", port: int = 23, protocol: str = "telnet",
+    model: str = "", port: int = 23, protocol: OltProtocol = "telnet",
     enable_pass: str = "", is_active: bool = True,
 ) -> str:
     """TAMBAH perangkat OLT. vendor contoh: Huawei/ZTE/Nokia, protocol: telnet/ssh."""
@@ -620,7 +641,7 @@ async def lb_olt_create(
 async def lb_olt_update(
     olt_id: str, name: str = "", vendor: str = "", host: str = "",
     username: str = "", password: str = "", port: int = 0,
-    protocol: str = "", is_active: bool | None = None,
+    protocol: OltProtocol | None = None, is_active: bool | None = None,
 ) -> str:
     """EDIT perangkat OLT. olt_id wajib; isi hanya field yang mau diubah."""
     body: dict = {}
@@ -668,7 +689,7 @@ async def lb_payment_gateway_settings() -> str:
 
 
 @tool
-async def lb_payment_gateway_set(gateway: str = "", tripay_api_key: str = "", tripay_private_key: str = "", tripay_merchant_code: str = "", duitku_merchant_code: str = "", duitku_api_key: str = "") -> str:
+async def lb_payment_gateway_set(gateway: Gateway | None = None, tripay_api_key: str = "", tripay_private_key: str = "", tripay_merchant_code: str = "", duitku_merchant_code: str = "", duitku_api_key: str = "") -> str:
     """SET payment gateway. gateway: tripay/duitku/midtrans/xendit. Isi hanya yang mau diubah."""
     body: dict = {}
     if gateway: body["paymentGateway"] = gateway
@@ -682,13 +703,13 @@ async def lb_payment_gateway_set(gateway: str = "", tripay_api_key: str = "", tr
 
 @tool
 async def lb_tenant_update(
-    name: str = "", address: str = "", phone: str = "",
+    name: str = "", address: str | None = None, phone: str = "",
     charge_fee_to_customer: bool | None = None, enable_ppn: bool | None = None,
 ) -> str:
     """EDIT profil ISP/tenant (nama, alamat, telepon, biaya admin, PPN)."""
     body: dict = {}
     if name: body["name"] = name
-    if address: body["address"] = address
+    if address is not None: body["address"] = address
     if phone: body["phone"] = phone
     if charge_fee_to_customer is not None: body["chargeFeeToCustomer"] = charge_fee_to_customer
     if enable_ppn is not None: body["enablePPN"] = enable_ppn
@@ -700,7 +721,7 @@ async def lb_tenant_update(
 @tool
 async def lb_package_create(
     name: str, price: int, speed: str = "", profile_name: str = "",
-    pkg_type: str = "pppoe", valid_days: int = 0, description: str = "",
+    pkg_type: PackageType = "pppoe", valid_days: int = 0, description: str = "",
 ) -> str:
     """TAMBAH paket layanan. pkg_type: pppoe/hotspot. speed contoh: 10M/10M."""
     body = {
@@ -712,18 +733,18 @@ async def lb_package_create(
 
 @tool
 async def lb_package_update(
-    package_id: str, name: str = "", price: int = 0, speed: str = "",
-    profile_name: str = "", pkg_type: str = "", valid_days: int = 0, description: str = "",
+    package_id: str, name: str = "", price: int | None = None, speed: str = "",
+    profile_name: str = "", pkg_type: PackageType | None = None, valid_days: int | None = None, description: str | None = None,
 ) -> str:
     """EDIT paket layanan. package_id wajib; isi hanya field yang mau diubah."""
     body: dict = {"id": package_id}
     if name: body["name"] = name
-    if price: body["price"] = price
+    if price is not None: body["price"] = price
     if speed: body["speed"] = speed
     if profile_name: body["profileName"] = profile_name
     if pkg_type: body["type"] = pkg_type
-    if valid_days: body["validDays"] = valid_days
-    if description: body["description"] = description
+    if valid_days is not None: body["validDays"] = valid_days
+    if description is not None: body["description"] = description
     return await _request("PUT", "/api/packages", body)
 
 
@@ -736,13 +757,13 @@ async def lb_package_delete(package_id: str) -> str:
 # ── Template Pesan (CRUD) ──────────────────────────────
 
 @tool
-async def lb_template_create(title: str, content: str, template_type: str) -> str:
+async def lb_template_create(title: str, content: str, template_type: TemplateType) -> str:
     """TAMBAH template pesan WhatsApp. type: reminder/isolir/aktivasi. Gunakan {nama}, {tagihan}, {periode}."""
     return await _request("POST", "/api/templates", {"title": title, "content": content, "type": template_type})
 
 
 @tool
-async def lb_template_update(template_id: str, title: str = "", content: str = "", template_type: str = "") -> str:
+async def lb_template_update(template_id: str, title: str = "", content: str = "", template_type: TemplateType | None = None) -> str:
     """EDIT template pesan. template_id wajib; isi hanya field yang mau diubah."""
     body: dict = {"id": template_id}
     if title: body["title"] = title
@@ -775,12 +796,12 @@ async def lb_expense_create(category: str, amount: int, description: str = "", e
 
 
 @tool
-async def lb_expense_update(expense_id: str, category: str = "", amount: int = 0, description: str = "") -> str:
+async def lb_expense_update(expense_id: str, category: str = "", amount: int | None = None, description: str | None = None) -> str:
     """EDIT pengeluaran. expense_id wajib."""
     body: dict = {"action": "update", "id": expense_id}
     if category: body["category"] = category
-    if amount: body["amount"] = amount
-    if description: body["description"] = description
+    if amount is not None: body["amount"] = amount
+    if description is not None: body["description"] = description
     return await _request("POST", "/api/expenses", body)
 
 
@@ -799,11 +820,11 @@ async def lb_attendance_list() -> str:
 
 
 @tool
-async def lb_attendance_check_in(att_type: str = "masuk", lat: float = 0, lng: float = 0, address: str = "") -> str:
+async def lb_attendance_check_in(att_type: AttendanceType = "masuk", lat: float | None = None, lng: float | None = None, address: str = "") -> str:
     """Catat absensi masuk/pulang. att_type: masuk/pulang."""
     body: dict = {"type": att_type}
-    if lat: body["lat"] = lat
-    if lng: body["lng"] = lng
+    if lat is not None: body["lat"] = lat
+    if lng is not None: body["lng"] = lng
     if address: body["address"] = address
     return await _request("POST", "/api/attendance", body)
 
@@ -825,7 +846,7 @@ async def lb_hotspot_batch_detail(batch_id: str) -> str:
 @tool
 async def lb_hotspot_create_batch(
     router_id: str, package_id: str, qty: int, name: str = "",
-    price: int = 0, profile_name: str = "", user_mode: str = "vc",
+    price: int = 0, profile_name: str = "", user_mode: VoucherMode = "vc",
     time_limit: str = "", data_limit: str = "", prefix: str = "",
 ) -> str:
     """BUAT batch voucher hotspot. user_mode: vc (user=pass) / up (user & pass). time_limit contoh: 3h, data_limit contoh: 10GB."""
@@ -864,13 +885,13 @@ async def lb_mitra_deposit(mitra_id: str, amount: int, description: str = "") ->
 
 
 @tool
-async def lb_mitra_edit(mitra_id: str, name: str = "", phone: str = "", address: str = "", commission_rate: float = 0) -> str:
+async def lb_mitra_edit(mitra_id: str, name: str = "", phone: str = "", address: str | None = None, commission_rate: float | None = None) -> str:
     """EDIT mitra/reseller."""
     body: dict = {"action": "edit", "id": mitra_id}
     if name: body["name"] = name
     if phone: body["phone"] = phone
-    if address: body["address"] = address
-    if commission_rate: body["commissionRate"] = commission_rate
+    if address is not None: body["address"] = address
+    if commission_rate is not None: body["commissionRate"] = commission_rate
     return await _request("POST", "/api/mitra", body)
 
 
@@ -883,25 +904,25 @@ async def lb_odc_list() -> str:
 
 
 @tool
-async def lb_odc_create(name: str, location: str = "", lat: float = 0, lng: float = 0, capacity: int = 0, notes: str = "") -> str:
+async def lb_odc_create(name: str, location: str = "", lat: float | None = None, lng: float | None = None, capacity: int = 0, notes: str = "") -> str:
     """TAMBAH ODC."""
     body: dict = {"action": "create", "name": name}
     if location: body["location"] = location
-    if lat: body["lat"] = lat
-    if lng: body["lng"] = lng
+    if lat is not None: body["lat"] = lat
+    if lng is not None: body["lng"] = lng
     if capacity: body["capacity"] = capacity
     if notes: body["notes"] = notes
     return await _request("POST", "/api/network/odc", body)
 
 
 @tool
-async def lb_odc_update(odc_id: str, name: str = "", location: str = "", capacity: int = 0, notes: str = "") -> str:
+async def lb_odc_update(odc_id: str, name: str = "", location: str | None = None, capacity: int | None = None, notes: str | None = None) -> str:
     """EDIT ODC."""
     body: dict = {"action": "update", "id": odc_id}
     if name: body["name"] = name
-    if location: body["location"] = location
-    if capacity: body["capacity"] = capacity
-    if notes: body["notes"] = notes
+    if location is not None: body["location"] = location
+    if capacity is not None: body["capacity"] = capacity
+    if notes is not None: body["notes"] = notes
     return await _request("POST", "/api/network/odc", body)
 
 
@@ -918,27 +939,27 @@ async def lb_odp_list() -> str:
 
 
 @tool
-async def lb_odp_create(name: str, odc_id: str = "", location: str = "", lat: float = 0, lng: float = 0, capacity: int = 0, notes: str = "") -> str:
+async def lb_odp_create(name: str, odc_id: str = "", location: str = "", lat: float | None = None, lng: float | None = None, capacity: int = 0, notes: str = "") -> str:
     """TAMBAH ODP. odc_id = induk ODC."""
     body: dict = {"action": "create", "name": name}
     if odc_id: body["odcId"] = odc_id
     if location: body["location"] = location
-    if lat: body["lat"] = lat
-    if lng: body["lng"] = lng
+    if lat is not None: body["lat"] = lat
+    if lng is not None: body["lng"] = lng
     if capacity: body["capacity"] = capacity
     if notes: body["notes"] = notes
     return await _request("POST", "/api/network/odp", body)
 
 
 @tool
-async def lb_odp_update(odp_id: str, name: str = "", odc_id: str = "", location: str = "", capacity: int = 0, notes: str = "") -> str:
+async def lb_odp_update(odp_id: str, name: str = "", odc_id: str = "", location: str | None = None, capacity: int | None = None, notes: str | None = None) -> str:
     """EDIT ODP."""
     body: dict = {"action": "update", "id": odp_id}
     if name: body["name"] = name
     if odc_id: body["odcId"] = odc_id
-    if location: body["location"] = location
-    if capacity: body["capacity"] = capacity
-    if notes: body["notes"] = notes
+    if location is not None: body["location"] = location
+    if capacity is not None: body["capacity"] = capacity
+    if notes is not None: body["notes"] = notes
     return await _request("POST", "/api/network/odp", body)
 
 
@@ -963,7 +984,7 @@ async def lb_ticket_list() -> str:
 
 
 @tool
-async def lb_ticket_create(customer_id: str, subject: str, category: str = "", priority: str = "normal", message: str = "") -> str:
+async def lb_ticket_create(customer_id: str, subject: str, category: str = "", priority: Priority = "normal", message: str = "") -> str:
     """BUAT tiket helpdesk. priority: low/normal/high/urgent."""
     body: dict = {"customerId": customer_id, "subject": subject, "priority": priority}
     if category: body["category"] = category
@@ -972,7 +993,7 @@ async def lb_ticket_create(customer_id: str, subject: str, category: str = "", p
 
 
 @tool
-async def lb_ticket_action(ticket_id: str, action: str, staff_id: str = "") -> str:
+async def lb_ticket_action(ticket_id: str, action: TicketAction, staff_id: str = "") -> str:
     """TINDAKAN tiket. action: CLAIM/ASSIGN/RESOLVE/PENDING/CLOSE. ASSIGN butuh staff_id."""
     body: dict = {"action": action}
     if staff_id: body["staffId"] = staff_id
@@ -1020,7 +1041,7 @@ async def lb_job_list() -> str:
 
 
 @tool
-async def lb_job_create(title: str, description: str = "", job_type: str = "instalasi", staff_id: str = "", address: str = "", notes: str = "") -> str:
+async def lb_job_create(title: str, description: str = "", job_type: JobType = "instalasi", staff_id: str = "", address: str = "", notes: str = "") -> str:
     """BUAT job/tugas. job_type: instalasi/perbaikan/survey."""
     body: dict = {"action": "create", "title": title, "type": job_type}
     if description: body["description"] = description
@@ -1031,7 +1052,7 @@ async def lb_job_create(title: str, description: str = "", job_type: str = "inst
 
 
 @tool
-async def lb_job_update_status(job_id: str, status: str) -> str:
+async def lb_job_update_status(job_id: str, status: JobStatus) -> str:
     """Update status job. status: open/in_progress/done/cancelled."""
     return await _request("POST", "/api/jobs", {"action": "update_status", "id": job_id, "status": status})
 
@@ -1126,7 +1147,7 @@ async def lb_payroll_profile_create(staff_id: str, base_salary: int, daily_allow
 
 
 @tool
-async def lb_payroll_generate(period: str) -> str:
+async def lb_payroll_generate(period: Period) -> str:
     """GENERATE payroll/gaji untuk periode. period contoh: 2026-08."""
     return await _request("POST", "/api/hr/payrolls/generate", {"period": period})
 
@@ -1157,13 +1178,13 @@ async def lb_inventory_device_create(category: str, brand: str, model: str, item
 
 
 @tool
-async def lb_inventory_device_update(device_id: str, category: str = "", brand: str = "", model: str = "", notes: str = "") -> str:
+async def lb_inventory_device_update(device_id: str, category: str = "", brand: str = "", model: str = "", notes: str | None = None) -> str:
     """EDIT perangkat inventaris."""
     body: dict = {}
     if category: body["category"] = category
     if brand: body["brand"] = brand
     if model: body["model"] = model
-    if notes: body["notes"] = notes
+    if notes is not None: body["notes"] = notes
     return await _request("PUT", f"/api/inventory/devices/{_q(device_id)}", body)
 
 
@@ -1213,7 +1234,7 @@ async def lb_inventory_borrow(device_ids: str, staff_id: str, description: str =
 
 
 @tool
-async def lb_inventory_return(device_id: str, target_status: str = "ready", description: str = "") -> str:
+async def lb_inventory_return(device_id: str, target_status: ReturnStatus = "ready", description: str = "") -> str:
     """KEMBALIKAN perangkat pinjaman. target_status: ready/repair/retired."""
     body: dict = {"deviceId": device_id, "targetStatus": target_status}
     if description: body["description"] = description
