@@ -34,45 +34,54 @@ Membungkus 124+ API routes LightBill menjadi **134 tools** dengan autentikasi AI
 - LightBill berjalan dengan `AI_API_KEY` di `.env` (lihat [API-AI-AGENT.md](https://github.com/lightnet19/LightBill/blob/main/lightbill-app/API-AI-AGENT.md))
 - Python 3.10+
 
-### Setup
+### Instalasi
 
 ```bash
+# Dari PyPI (disarankan)
+uvx lightbill-mcp-server            # atau: pip install lightbill-mcp-server
+
+# Dari source
 git clone https://github.com/lightnet19/lightbill-mcp-server.git
 cd lightbill-mcp-server
 python3 -m venv venv
-venv/bin/pip install fastmcp httpx
-cp run.sh.example run.sh   # lalu isi LIGHTBILL_API_KEY
+venv/bin/pip install -e .
+cp run.sh.example run.sh            # lalu isi LIGHTBILL_API_KEY
 chmod +x run.sh
 ```
 
-### Registrasi ke Hermes
-
-```bash
-hermes mcp add lightbill --command "$(pwd)/run.sh"
-# → 134/134 tools enabled
-```
-
-### Registrasi ke client MCP lain (Claude Desktop, dll)
+### Registrasi ke client MCP
 
 ```json
 {
   "mcpServers": {
     "lightbill": {
-      "command": "/path/to/lightbill-mcp-server/run.sh"
+      "command": "uvx",
+      "args": ["lightbill-mcp-server"],
+      "env": {
+        "LIGHTBILL_BASE_URL": "https://your-lightbill-domain.com",
+        "LIGHTBILL_API_KEY": "your-ai-api-key"
+      }
     }
   }
 }
 ```
 
-## 🔑 Autentikasi
+Hermes: `hermes mcp add lightbill --command "$(pwd)/run.sh"`
 
-Server membaca `LIGHTBILL_API_KEY` dari environment (via `run.sh`). Key dikirim sebagai header `X-AI-Key` ke setiap request API LightBill.
+## 🔑 Konfigurasi & tingkat akses
 
-```bash
-# run.sh
-export LIGHTBILL_BASE_URL="https://your-lightbill-domain.com"
-export LIGHTBILL_API_KEY="your-ai-api-key"
-```
+| Variabel | Default | Fungsi |
+|---|---|---|
+| `LIGHTBILL_API_KEY` | — (wajib) | Dikirim sebagai header `X-AI-Key` |
+| `LIGHTBILL_BASE_URL` | `https://your-lightbill-domain.com` | Harus `https://` (kecuali localhost atau `LIGHTBILL_ALLOW_INSECURE=1`) |
+| `LIGHTBILL_READ_ONLY` | `1` | `0` = aktifkan tool **write** (49 tool: ubah data operasional) |
+| `LIGHTBILL_ALLOW_ADMIN` | `0` | `1` (dan `READ_ONLY=0`) = aktifkan tool **admin** (26 tool: hapus, uang, kredensial, hak akses, aksi massal) |
+| `LIGHTBILL_ENABLE_RAW_API` | `0` | `1` = aktifkan `lb_api_get` / `lb_api_post` (hanya path `/api/...`) |
+
+> **Perubahan sejak 0.1.3:** secara default hanya **57 tool baca** yang aktif. Untuk perilaku lama (134 tool),
+> set `LIGHTBILL_READ_ONLY=0 LIGHTBILL_ALLOW_ADMIN=1 LIGHTBILL_ENABLE_RAW_API=1`. Sebaiknya jangan; aktifkan seperlunya.
+
+Setiap tool membawa MCP annotations (`readOnlyHint`, `destructiveHint`) agar client dapat meminta konfirmasi otomatis.
 
 ## 🛠️ Daftar Tools (134)
 
@@ -99,9 +108,20 @@ export LIGHTBILL_API_KEY="your-ai-api-key"
 
 ## ⚠️ Catatan Keamanan
 
-- Aksi destruktif (delete) & berdampak layanan (reboot ONT, kick radius, restore backup) — konfirmasi manusia disarankan.
-- Password router/OLT dienkripsi di database LightBill.
-- Jangan commit `AI_API_KEY` ke repo — simpan di `run.sh` lokal (tidak di-versioned).
+- **Prompt injection.** Isi chat, tiket, nama, dan catatan pelanggan bisa ditulis pihak luar dan akan dibaca LLM. Jangan aktifkan tingkat `admin` pada agent yang otomatis memproses konten tersebut tanpa persetujuan manusia.
+- **Data pribadi.** Hasil tool dikirim ke penyedia LLM. Pertimbangkan UU No. 27/2022 (PDP) sebelum memakai model pihak ketiga. Field bernama password/secret/token/API key pada respons disamarkan (`***REDACTED***`), tetapi data pelanggan lain tidak.
+- **Kredensial** (password router/OLT/staf, kunci payment gateway) yang dikirim sebagai argumen tool tercatat di riwayat percakapan; tool-nya hanya aktif di tingkat `admin`/`write`.
+- Gunakan API key khusus agent; batasi scope di sisi LightBill bila tersedia.
+- ID dan query di-encode otomatis sehingga argumen tidak dapat keluar dari rute `/api/...`.
+- Jangan commit `AI_API_KEY`; simpan di `run.sh` lokal (di-gitignore).
+- Versi 0.1.0 dan 0.1.1 memuat domain default pribadi lama; gunakan ≥ 0.1.3.
+
+## 🧪 Pengembangan
+
+```bash
+pip install -e ".[test]"
+pytest
+```
 
 ## 📦 Struktur
 
@@ -111,17 +131,17 @@ lightbill-mcp-server/
 ├── LICENSE
 ├── pyproject.toml
 ├── server.json              # MCP Registry manifest
-├── run.sh                   # shell wrapper (WAJIB untuk FastMCP + Hermes)
-├── run.sh.example           # template wrapper
+├── run.sh.example           # template wrapper (salin ke run.sh, di-gitignore)
+├── tests/                   # pytest (request, tingkat akses)
 └── lightbill_mcp_server/
     ├── __init__.py
     ├── __main__.py
-    └── server.py            # 134 tools FastMCP
+    └── server.py            # 134 tools FastMCP + _TIERS (klasifikasi akses)
 ```
 
 ## 🤝 Kontribusi
 
-Silakan buat issue/PR. Semua endpoint API LightBill baru bisa dibungkus dengan mudah — tambahkan `@mcp.tool()` di `server.py`.
+Silakan buat issue/PR. Semua endpoint API LightBill baru bisa dibungkus dengan mudah — tambahkan fungsi dengan `@tool` di `server.py` **dan** daftarkan tingkatnya (`read`/`write`/`admin`) di `_TIERS` (tes akan gagal bila lupa).
 
 ## 📄 Lisensi
 
