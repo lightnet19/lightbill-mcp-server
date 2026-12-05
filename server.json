@@ -1,13 +1,13 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.lightnet19/lightbill-mcp-server",
-  "description": "LightBill ISP billing MCP server: 134 tools (customers, routers, OLT, invoices, payment); read-only by default.",
-  "version": "0.1.3",
+  "description": "LightBill ISP billing MCP server: 136 tools (customers, routers, OLT, invoices, inventory); read-only by default.",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "lightbill-mcp-server",
-      "version": "0.1.3",
+      "version": "0.2.0",
       "transport": {
         "type": "stdio"
       },

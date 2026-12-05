@@ -5,9 +5,16 @@ from pathlib import Path
 import pytest
 from fastmcp import Client
 
-from lightbill_mcp_server import server as s
+from lightbill_mcp_server import core, server as s
+from lightbill_mcp_server.permissions import TOOL_PERMISSIONS
 
 ENV = ["LIGHTBILL_READ_ONLY", "LIGHTBILL_ALLOW_ADMIN", "LIGHTBILL_ENABLE_RAW_API"]
+TOTAL = 136
+
+
+def _reload():
+    importlib.reload(core)
+    return importlib.reload(s)
 
 
 @pytest.fixture
@@ -17,11 +24,11 @@ def load(monkeypatch):
             monkeypatch.delenv(k, raising=False)
         for k, v in env.items():
             monkeypatch.setenv(k, v)
-        return importlib.reload(s)
+        return _reload()
     yield _load
     for k in ENV:
         monkeypatch.delenv(k, raising=False)
-    importlib.reload(s)
+    _reload()
 
 
 async def listed(mod):
@@ -29,43 +36,66 @@ async def listed(mod):
         return {t.name: t for t in await c.list_tools()}
 
 
-def test_every_tool_is_classified():
+def count(tier):
+    return sum(v == tier for k, v in s.TIERS.items() if k not in s.RAW_TOOLS)
+
+
+def test_every_tool_is_classified_and_mapped():
     src = Path(s.__file__).read_text()
-    defined = set(re.findall(r"^@tool\nasync def (lb_\w+)", src, re.M))
-    assert len(defined) == 134
-    assert defined == set(s._TIERS) | set(s._RAW_TOOLS)
-    assert set(s._TIERS.values()) == {"read", "write", "admin"}
+    defined = set(re.findall(r'^@tool\("\w+"(?:, raw=True)?\)\nasync def (lb_\w+)', src, re.M))
+    assert len(defined) == TOTAL
+    assert defined == set(s.TIERS)
+    assert defined == set(TOOL_PERMISSIONS)       # tidak ada izin usang / tool tanpa izin
+    assert s.RAW_TOOLS == {"lb_api_get", "lb_api_post"}
+
+
+def test_owner_only_tools_absent():
+    # MANAGE_PAYMENT_SETTINGS & RESTORE_BACKUP tidak pernah tersedia untuk key AI (lib/auth.ts)
+    assert "lb_payment_gateway_set" not in s.TIERS
+    assert "lb_backup_restore" not in s.TIERS
 
 
 async def test_default_is_read_only(load):
     tools = await listed(load())
-    assert tools and all(t.annotations.readOnlyHint for t in tools.values())
-    assert len(tools) == sum(v == "read" for v in s._TIERS.values())
+    assert len(tools) == count("read")
+    assert all(t.annotations.read_only_hint for t in tools.values())
     assert "lb_api_get" not in tools and "lb_customer_delete" not in tools
+
+
+async def test_description_carries_permission(load):
+    tools = await listed(load())
+    assert tools["lb_list_customers"].description.endswith("Izin LightBill: VIEW_CUSTOMERS")
 
 
 async def test_write_mode_hides_admin(load):
     tools = await listed(load(LIGHTBILL_READ_ONLY="0"))
-    assert "lb_customer_update" in tools
-    assert not any(n for n, v in s._TIERS.items() if v == "admin" and n in tools)
+    assert len(tools) == count("read") + count("write")
+    assert "lb_customer_update" in tools and "lb_customer_delete" not in tools
 
 
 async def test_admin_requires_both_flags(load):
-    assert "lb_customer_delete" not in await listed(load(LIGHTBILL_ALLOW_ADMIN="1"))  # READ_ONLY masih 1
+    assert "lb_customer_delete" not in await listed(load(LIGHTBILL_ALLOW_ADMIN="1"))
     tools = await listed(load(LIGHTBILL_READ_ONLY="0", LIGHTBILL_ALLOW_ADMIN="1"))
-    assert len(tools) == 132  # semua kecuali dua tool generik
-    assert tools["lb_customer_delete"].annotations.destructiveHint is True
-    assert tools["lb_customer_update"].annotations.destructiveHint is False
-    assert tools["lb_dashboard"].annotations.readOnlyHint is True
+    assert len(tools) == TOTAL - 2
+    assert tools["lb_customer_delete"].annotations.destructive_hint is True
+    assert tools["lb_customer_update"].annotations.destructive_hint is False
+    assert tools["lb_dashboard"].annotations.read_only_hint is True
 
 
 async def test_raw_api_gate(load):
     tools = await listed(load(LIGHTBILL_ENABLE_RAW_API="1"))
-    assert "lb_api_get" in tools and "lb_api_post" not in tools  # post = admin, READ_ONLY masih 1
+    assert "lb_api_get" in tools and "lb_api_post" not in tools
     tools = await listed(load(LIGHTBILL_READ_ONLY="0", LIGHTBILL_ALLOW_ADMIN="1", LIGHTBILL_ENABLE_RAW_API="1"))
-    assert len(tools) == 134
+    assert len(tools) == TOTAL
 
 
-async def test_unknown_tool_fails_import(load):
+def test_unmapped_tool_fails():
+    async def lb_unmapped(): ...
     with pytest.raises(KeyError):
-        s.tool(type("f", (), {"__name__": "lb_unclassified"}))
+        core.tool("read")(lb_unmapped)
+    core.TIERS.pop("lb_unmapped", None)
+
+
+def test_unknown_tier_fails():
+    with pytest.raises(ValueError):
+        core.tool("superuser")
