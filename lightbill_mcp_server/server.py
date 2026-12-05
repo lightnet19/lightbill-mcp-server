@@ -989,6 +989,16 @@ async def lb_backup_logs() -> str:
     return await _request("GET", "/api/backup/logs")
 
 
+@tool("admin")
+async def lb_backup_restore(backup_id: str = "") -> str:
+    """PULIHKAN data dari backup (khusus owner; menimpa data saat ini — minta konfirmasi dulu).
+    backup_id kosong = pakai backup terbaru."""
+    body: dict = {}
+    if backup_id:
+        body["id"] = backup_id
+    return await _request("POST", "/api/backup/restore", body)
+
+
 # ── Analitik & HR ──────────────────────────────────────
 
 @tool("read")
@@ -1243,6 +1253,42 @@ async def lb_tenant_update(name: str = "", address: str | None = None, phone: st
 async def lb_tenant_subscription() -> str:
     """Status langganan tenant."""
     return await _request("GET", "/api/tenant/subscription")
+
+
+@tool("admin")
+async def lb_payment_gateway_set(payment_gateway: str | None = None,
+                                 midtrans_client_key: str | None = None,
+                                 midtrans_server_key: str | None = None,
+                                 midtrans_is_production: bool | None = None,
+                                 xendit_api_key: str | None = None,
+                                 xendit_callback_token: str | None = None,
+                                 tripay_api_key: str | None = None,
+                                 tripay_private_key: str | None = None,
+                                 tripay_merchant_code: str | None = None,
+                                 tripay_is_production: bool | None = None,
+                                 duitku_api_key: str | None = None,
+                                 duitku_merchant_code: str | None = None,
+                                 duitku_is_production: bool | None = None) -> str:
+    """SET pengaturan payment gateway (khusus owner; MCP memakai sesi owner).
+    payment_gateway: MANUAL/tripay/duitku/midtrans/xendit. Isi hanya yang mau diubah."""
+    body: dict = {}
+    _put(body,
+         paymentGateway=payment_gateway,
+         midtransClientKey=midtrans_client_key,
+         midtransServerKey=midtrans_server_key,
+         midtransIsProduction=midtrans_is_production,
+         xenditApiKey=xendit_api_key,
+         xenditCallbackToken=xendit_callback_token,
+         tripayApiKey=tripay_api_key,
+         tripayPrivateKey=tripay_private_key,
+         tripayMerchantCode=tripay_merchant_code,
+         tripayIsProduction=tripay_is_production,
+         duitkuApiKey=duitku_api_key,
+         duitkuMerchantCode=duitku_merchant_code,
+         duitkuIsProduction=duitku_is_production)
+    if not body:
+        raise ToolError("tidak ada yang diubah")
+    return await _request("PUT", "/api/tenant", body)
 
 
 @tool("read")

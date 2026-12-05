@@ -1,7 +1,10 @@
 """Infrastruktur LightBill MCP: HTTP client, redaksi, tingkat akses, dan registrasi tool."""
+import asyncio
+import base64
 import json
 import os
 import re
+import time
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -29,6 +32,56 @@ _SECRET_KEY = re.compile(
     re.IGNORECASE,
 )
 _client: httpx.AsyncClient | None = None
+
+# ── Auth tambahan: sesi owner ──────────────────────────
+# AI_API_KEY LightBill selalu bertindak sebagai *admin*, sehingga aksi khusus
+# owner (mis. MANAGE_PAYMENT_SETTINGS, RESTORE_BACKUP) selalu 403. Bila
+# LIGHTBILL_OWNER_USERNAME/PASSWORD (atau LIGHTBILL_OWNER_TOKEN) tersedia,
+# permintaan yang ditolak 403 diulang sekali memakai JWT owner.
+_owner_session: dict = {"token": "", "exp": 0.0}
+_owner_lock: asyncio.Lock | None = None
+
+
+async def _owner_token() -> str | None:
+    """Ambil (dan cache) JWT owner. None bila kredensial owner tidak di-set."""
+    static = os.environ.get("LIGHTBILL_OWNER_TOKEN", "").strip()
+    if static:
+        return static
+    user = os.environ.get("LIGHTBILL_OWNER_USERNAME", "").strip()
+    password = os.environ.get("LIGHTBILL_OWNER_PASSWORD", "")
+    if not user or not password:
+        return None
+
+    global _owner_lock
+    if _owner_lock is None:
+        _owner_lock = asyncio.Lock()
+    async with _owner_lock:
+        if _owner_session["token"] and time.time() < _owner_session["exp"]:
+            return _owner_session["token"]
+        try:
+            r = await _get_client().post(
+                _base_url() + "/api/auth/login",
+                json={"username": user, "password": password, "issueToken": True},
+            )
+            data = r.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        token = (data or {}).get("token") or ""
+        if r.status_code >= 400 or not token:
+            return None
+        exp = time.time() + 1800  # cadangan bila klaim exp tidak terbaca
+        try:
+            import base64 as _b64, json as _json
+            payload = token.split(".")[1]
+            payload += "=" * (-len(payload) % 4)
+            exp_claim = _json.loads(_b64.urlsafe_b64decode(payload)).get("exp")
+            if isinstance(exp_claim, (int, float)):
+                exp = min(float(exp_claim), time.time() + 3600)
+        except Exception:  # noqa: BLE001 - token opaque/di luar kendali
+            pass
+        _owner_session["token"] = token
+        _owner_session["exp"] = exp - 120  # margin 2 menit
+        return token
 
 
 # ── HTTP ───────────────────────────────────────────────
@@ -83,18 +136,41 @@ async def _call(method: str, path: str, body: dict | None = None, params: dict |
     api_key = os.environ.get("LIGHTBILL_API_KEY", "")
     if not api_key:
         raise ToolError("LIGHTBILL_API_KEY belum di-set")
-    kwargs: dict = {"headers": {"X-AI-Key": api_key, "Content-Type": "application/json"}}
     params = _clean_params(params)
-    if params:
-        kwargs["params"] = params
-    if method != "GET":
-        kwargs["json"] = body if body is not None else {}
-    try:
-        r = await _get_client().request(method, _base_url() + path, **kwargs)
-    except httpx.TimeoutException:
-        raise ToolError("Permintaan ke LightBill timeout.") from None
-    except httpx.HTTPError as e:
-        raise ToolError(f"Gagal terhubung ke LightBill ({type(e).__name__}).") from None
+    payload = (body if body is not None else {}) if method != "GET" else None
+
+    async def send(headers: dict):
+        kwargs: dict = {"headers": headers}
+        if params:
+            kwargs["params"] = params
+        if payload is not None:
+            kwargs["json"] = payload
+        try:
+            return await _get_client().request(method, _base_url() + path, **kwargs)
+        except httpx.TimeoutException:
+            raise ToolError("Permintaan ke LightBill timeout.") from None
+        except httpx.HTTPError as e:
+            raise ToolError(f"Gagal terhubung ke LightBill ({type(e).__name__}).") from None
+
+    base_headers = {"X-AI-Key": api_key, "Content-Type": "application/json"}
+    used_owner = False
+    r = None
+
+    # LIGHTBILL_OWNER_ALWAYS=1 → pakai sesi owner sejak awal (konteks penuh owner).
+    if os.environ.get("LIGHTBILL_OWNER_ALWAYS", "").strip().lower() in ("1", "true", "yes", "on"):
+        tok = await _owner_token()
+        if tok:
+            base_headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+            used_owner = True
+
+    r = await send(base_headers)
+
+    # AI key = admin. Aksi khusus owner ditolak 403 → ulangi sekali dengan JWT owner.
+    if r.status_code == 403 and not used_owner:
+        tok = await _owner_token()
+        if tok:
+            r = await send({"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
+
     try:
         data = r.json()
     except ValueError:
