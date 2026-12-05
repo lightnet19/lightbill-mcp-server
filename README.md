@@ -10,6 +10,10 @@ MCP (Model Context Protocol) server untuk mengelola **LightBill** — ISP billin
 
 Membungkus API LightBill menjadi **136 tools** dengan autentikasi AI API key (`X-AI-Key`) — tanpa flow login JWT manual. Setiap tool diverifikasi terhadap handler & `route-policy.ts` LightBill (lihat [Sinkronisasi dengan LightBill](#-sinkronisasi-dengan-lightbill)).
 
+- **Aman secara default:** hanya tool baca yang aktif; tool tulis dan destruktif harus diaktifkan eksplisit.
+- **Kompatibilitas:** diverifikasi terhadap LightBill [`74af96e`](https://github.com/lightnet19/LightBill/commit/74af96e) (2026-12-02).
+- **Riwayat perubahan:** lihat [CHANGELOG.md](CHANGELOG.md).
+
 ## ✨ Fitur
 
 - **👥 Pelanggan** — CRUD penuh + isolir/reaktivasi + sesi PPPoE + pemakaian
@@ -31,10 +35,10 @@ Membungkus API LightBill menjadi **136 tools** dengan autentikasi AI API key (`X
 
 ### Prasyarat
 
-- LightBill berjalan dengan `AI_API_KEY` di `.env` (lihat [API-AI-AGENT.md](https://github.com/lightnet19/LightBill/blob/main/lightbill-app/API-AI-AGENT.md))
+- LightBill berjalan dengan `AI_API_KEY` di `.env` (lihat [API-AI-AGENT.md](https://github.com/lightnet19/LightBill/blob/main/lightbill-app/API-AI-AGENT.md)). Tanpa `AI_API_PERMISSIONS`, key itu **hanya bisa membaca** (lihat [Dua lapis izin](#dua-lapis-izin)).
 - Python 3.10+
 
-### Instalasi
+### Pemasangan
 
 ```bash
 # Dari PyPI (disarankan)
@@ -244,11 +248,21 @@ Kolom izin = permission LightBill yang harus ada di `AI_API_PERMISSIONS` (dari `
 
 - **Prompt injection.** Isi chat, tiket, nama, dan catatan pelanggan bisa ditulis pihak luar dan akan dibaca LLM. Jangan aktifkan tingkat `admin` pada agent yang otomatis memproses konten tersebut tanpa persetujuan manusia.
 - **Data pribadi.** Hasil tool dikirim ke penyedia LLM. Pertimbangkan UU No. 27/2022 (PDP) sebelum memakai model pihak ketiga. Field bernama password/secret/token/API key pada respons disamarkan (`***REDACTED***`), tetapi data pelanggan lain tidak.
-- **Kredensial** (password router/OLT/staf, kunci payment gateway) yang dikirim sebagai argumen tool tercatat di riwayat percakapan; tool-nya hanya aktif di tingkat `admin`/`write`.
-- Gunakan API key khusus agent; batasi scope di sisi LightBill bila tersedia.
+- **Kredensial** (password router/OLT/staf/mitra) yang dikirim sebagai argumen tool tercatat di riwayat percakapan; tool-nya hanya aktif di tingkat `admin`.
+- Gunakan API key khusus agent dan batasi izinnya lewat `AI_API_PERMISSIONS` di LightBill (beri hanya izin yang dibutuhkan, hindari `"*"`).
+- Pengaturan payment gateway dan restore backup sengaja tidak tersedia (khusus owner di LightBill).
 - ID dan query di-encode otomatis sehingga argumen tidak dapat keluar dari rute `/api/...`.
 - Jangan commit `AI_API_KEY`; simpan di `run.sh` lokal (di-gitignore).
-- Versi 0.1.0 dan 0.1.1 memuat domain default pribadi lama; gunakan ≥ 0.1.3.
+- Versi 0.1.0 dan 0.1.1 memuat domain default pribadi lama; gunakan ≥ 0.1.2.
+
+## ⬆️ Migrasi dari 0.1.x
+
+0.2.0 memutus kompatibilitas. Ringkasnya (rincian lengkap di [CHANGELOG.md](CHANGELOG.md)):
+
+1. **Tool tulis tidak aktif lagi secara default.** Set `LIGHTBILL_READ_ONLY=0` (dan `LIGHTBILL_ALLOW_ADMIN=1` untuk tool admin) di konfigurasi client.
+2. **Izin LightBill.** Tambahkan `AI_API_PERMISSIONS` di `.env` LightBill untuk aksi tulis; tanpanya tool tulis memberi HTTP 403.
+3. **Tool hilang/berganti:** `lb_payment_gateway_set` dan `lb_backup_restore` dihapus; `lb_payment_gateway_settings` → `lb_tenant_settings`.
+4. **Parameter berubah:** antara lain `lb_invoice_generate` (wajib `due_date`), `lb_backup_export` (`modules` array), `lb_inventory_device_create` (`serial_numbers`), `lb_inventory_borrow` (`device_ids` array), `lb_router_test` (`router_id`), dan nilai enum absensi (`in`/`out`) serta job (`install`/`repair`/`maintenance`).
 
 ## 🔄 Sinkronisasi dengan LightBill
 
@@ -274,19 +288,24 @@ Hasil terhadap LightBill `74af96e`: 136/136 tool terpanggil, 126 lulus; 10 sisan
 
 ```bash
 pip install -e ".[test]"
-pytest
+pytest                                   # tes tanpa jaringan (httpx.MockTransport)
 ```
+
+Kontrak MCP ↔ LightBill diuji di `tests/test_semantics.py`; tingkat akses di `tests/test_tiers.py`; HTTP/keamanan di `tests/test_request.py`.
 
 ## 📦 Struktur
 
 ```
 lightbill-mcp-server/
 ├── README.md
+├── CHANGELOG.md
 ├── LICENSE
 ├── pyproject.toml
 ├── server.json              # MCP Registry manifest
 ├── run.sh.example           # template wrapper (salin ke run.sh, di-gitignore)
-├── scripts/sync_lightbill.py # verifikasi route/izin terhadap repo LightBill
+├── scripts/
+│   ├── sync_lightbill.py    # verifikasi route/izin terhadap repo LightBill
+│   └── live_check.py        # panggil semua tool ke LightBill uji yang berjalan
 ├── tests/                   # pytest (request, tingkat akses, kontrak API)
 └── lightbill_mcp_server/
     ├── __init__.py
