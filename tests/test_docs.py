@@ -14,7 +14,7 @@ CHANGELOG = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
 def _counts():
     non_raw = {n: t for n, t in s.TIERS.items() if n not in s.RAW_TOOLS}
-    return {t: sum(v == t for v in non_raw.values()) for t in ("read", "write", "admin")}
+    return {t: sum(v == t for v in non_raw.values()) for t in ("read", "write", "admin", "owner")}
 
 
 def test_versions_consistent():
@@ -30,11 +30,12 @@ def test_readme_counts_match_code():
     assert f"hanya **{c['read']} tool baca**" in README
     assert f"({c['write']} tool: ubah data operasional)" in README
     assert f"({c['admin']} tool: hapus, uang" in README
+    assert f"({c['owner']} tool: aksi khusus owner" in README
 
 
 def test_readme_table_lists_every_tool_with_correct_tier():
-    mark = {"read": "R", "write": "W", "admin": "A"}
-    rows = dict(re.findall(r"^\|[^|]*\| `(lb_\w+)` \| ([RWA])(?: raw)? \|", README, re.M))
+    mark = {"read": "R", "write": "W", "admin": "A", "owner": "O"}
+    rows = dict(re.findall(r"^\|[^|]*\| `(lb_\w+)` \| ([RWAO])(?: raw)? \|", README, re.M))
     assert set(rows) == set(s.TIERS)
     assert all(rows[n] == mark[t] for n, t in s.TIERS.items())
 

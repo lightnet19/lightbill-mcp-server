@@ -41,6 +41,20 @@
           "name": "LIGHTBILL_ALLOW_ADMIN"
         },
         {
+          "description": "1 = aktifkan tool owner (payment gateway); butuh READ_ONLY=0, ALLOW_ADMIN=1 dan LIGHTBILL_OWNER_TOKEN",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "name": "LIGHTBILL_ENABLE_OWNER_TOOLS"
+        },
+        {
+          "description": "JWT owner; hanya dipakai tool owner, tidak pernah sebagai cadangan saat AI key ditolak",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true,
+          "name": "LIGHTBILL_OWNER_TOKEN"
+        },
+        {
           "description": "1 = aktifkan lb_api_get/lb_api_post",
           "isRequired": false,
           "format": "string",
