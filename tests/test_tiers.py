@@ -9,7 +9,7 @@ from lightbill_mcp_server import core, server as s
 from lightbill_mcp_server.permissions import TOOL_PERMISSIONS
 
 ENV = ["LIGHTBILL_READ_ONLY", "LIGHTBILL_ALLOW_ADMIN", "LIGHTBILL_ENABLE_RAW_API"]
-TOTAL = 136
+TOTAL = 138
 
 
 def _reload():
@@ -40,6 +40,18 @@ def count(tier):
     return sum(v == tier for k, v in s.TIERS.items() if k not in s.RAW_TOOLS)
 
 
+def _ann(tools):
+    """Normalisasi ToolAnnotations: fastmcp baru memakai camelCase, lama snake_case."""
+    out = {}
+    for name, t in tools.items():
+        a = t.annotations
+        out[name] = {
+            "read": getattr(a, "read_only_hint", getattr(a, "readOnlyHint", False)),
+            "destructive": getattr(a, "destructive_hint", getattr(a, "destructiveHint", False)),
+        }
+    return out
+
+
 def test_every_tool_is_classified_and_mapped():
     src = Path(s.__file__).read_text()
     defined = set(re.findall(r'^@tool\("\w+"(?:, raw=True)?\)\nasync def (lb_\w+)', src, re.M))
@@ -49,16 +61,18 @@ def test_every_tool_is_classified_and_mapped():
     assert s.RAW_TOOLS == {"lb_api_get", "lb_api_post"}
 
 
-def test_owner_only_tools_absent():
-    # MANAGE_PAYMENT_SETTINGS & RESTORE_BACKUP tidak pernah tersedia untuk key AI (lib/auth.ts)
-    assert "lb_payment_gateway_set" not in s.TIERS
-    assert "lb_backup_restore" not in s.TIERS
+def test_owner_tools_are_admin_tier():
+    # MANAGE_PAYMENT_SETTINGS & RESTORE_BACKUP butuh sesi owner (AI key hanya admin),
+    # jadi tool ada di tier admin dan mengandalkan _owner_token() saat 403.
+    assert s.TIERS["lb_payment_gateway_set"] == "admin"
+    assert s.TIERS["lb_backup_restore"] == "admin"
+    assert {"lb_payment_gateway_set", "lb_backup_restore"}.isdisjoint(s.RAW_TOOLS)
 
 
 async def test_default_is_read_only(load):
     tools = await listed(load())
     assert len(tools) == count("read")
-    assert all(t.annotations.read_only_hint for t in tools.values())
+    assert all(v["read"] for v in _ann(tools).values())
     assert "lb_api_get" not in tools and "lb_customer_delete" not in tools
 
 
@@ -77,9 +91,10 @@ async def test_admin_requires_both_flags(load):
     assert "lb_customer_delete" not in await listed(load(LIGHTBILL_ALLOW_ADMIN="1"))
     tools = await listed(load(LIGHTBILL_READ_ONLY="0", LIGHTBILL_ALLOW_ADMIN="1"))
     assert len(tools) == TOTAL - 2
-    assert tools["lb_customer_delete"].annotations.destructive_hint is True
-    assert tools["lb_customer_update"].annotations.destructive_hint is False
-    assert tools["lb_dashboard"].annotations.read_only_hint is True
+    a = _ann(tools)
+    assert a["lb_customer_delete"]["destructive"] is True
+    assert a["lb_customer_update"]["destructive"] is False
+    assert a["lb_dashboard"]["read"] is True
 
 
 async def test_raw_api_gate(load):
