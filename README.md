@@ -6,7 +6,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/lightbill-mcp-server.svg)](https://pypi.org/project/lightbill-mcp-server/)
 [![GitHub](https://img.shields.io/static/v1?label=GitHub&message=lightnet19%2Flightbill-mcp-server&color=181717&logo=github)](https://github.com/lightnet19/lightbill-mcp-server)
 
-MCP (Model Context Protocol) server untuk mengelola **LightBill** — ISP billing & client management platform — melalui AI agents (Hermes/ARKA, Claude, n8n, dll).
+MCP (Model Context Protocol) server untuk mengelola **LightBill** — ISP billing & client management platform — melalui AI agents (Hermes, Claude, n8n, dll).
 
 Membungkus API LightBill menjadi **136 tools** dengan autentikasi AI API key (`X-AI-Key`) — tanpa flow login JWT manual. Setiap tool diverifikasi terhadap handler & `route-policy.ts` LightBill (lihat [Sinkronisasi dengan LightBill](#-sinkronisasi-dengan-lightbill)).
 
