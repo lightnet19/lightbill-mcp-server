@@ -17,6 +17,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "lightbill_mcp_server" / "server.py"
 OUT = ROOT / "lightbill_mcp_server" / "permissions.py"
+OWNER_TOOLS: set[str] = set()  # tool tier "owner": tambah catatan izin khusus owner
+OWNER_ACTIONS = {"lb_payment_gateway_set": "MANAGE_PAYMENT_SETTINGS (khusus owner)"}  # lib/auth.ts canOwnerAction
 METHOD_RE = re.compile(r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b")
 
 
@@ -69,6 +71,8 @@ def tool_calls(src: str) -> dict[str, list[tuple[str, str]]]:
         for path in re.findall(r'_find\(\s*f?"([^"]+)"', block):
             found.append(("GET", path))
         calls[name] = [("RAW", "")] if raw else found
+        if block.startswith('@tool("owner"'):
+            OWNER_TOOLS.add(name)
     return calls
 
 
@@ -106,6 +110,11 @@ def main() -> int:
                 parts.append(p)
         specific = [p for p in parts if p not in ("staf mana pun", "publik (tanpa izin)")]
         perms[name] = " + ".join(specific or parts)
+        if name in OWNER_TOOLS:
+            if name not in OWNER_ACTIONS:
+                errors.append(f"{name}: tool owner tanpa entri OWNER_ACTIONS")
+            else:
+                perms[name] = f"{perms[name]} + {OWNER_ACTIONS[name]}"
     if errors:
         print("TIDAK SESUAI:\n  " + "\n  ".join(errors))
         return 1
