@@ -8,7 +8,7 @@
 
 MCP (Model Context Protocol) server untuk mengelola **LightBill** — ISP billing & client management platform — melalui AI agents (Hermes, Claude, n8n, dll).
 
-Membungkus API LightBill menjadi **136 tools** dengan autentikasi AI API key (`X-AI-Key`) — tanpa flow login JWT manual. Setiap tool diverifikasi terhadap handler & `route-policy.ts` LightBill (lihat [Sinkronisasi dengan LightBill](#-sinkronisasi-dengan-lightbill)).
+Membungkus API LightBill menjadi **138 tools** dengan autentikasi AI API key (`X-AI-Key`) — tanpa flow login JWT manual. Setiap tool diverifikasi terhadap handler & `route-policy.ts` LightBill (lihat [Sinkronisasi dengan LightBill](#-sinkronisasi-dengan-lightbill)).
 
 - **Aman secara default:** hanya tool baca yang aktif; tool tulis dan destruktif harus diaktifkan eksplisit.
 - **Kompatibilitas:** diverifikasi terhadap LightBill [`74af96e`](https://github.com/lightnet19/LightBill/commit/74af96e) (2026-12-02).
@@ -79,8 +79,12 @@ Hermes: `hermes mcp add lightbill --command "$(pwd)/run.sh"`
 | `LIGHTBILL_API_KEY` | — (wajib) | Dikirim sebagai header `X-AI-Key` |
 | `LIGHTBILL_BASE_URL` | `https://your-lightbill-domain.com` | Harus `https://` (kecuali localhost atau `LIGHTBILL_ALLOW_INSECURE=1`) |
 | `LIGHTBILL_READ_ONLY` | `1` | `0` = aktifkan tool **write** (42 tool: ubah data operasional) |
-| `LIGHTBILL_ALLOW_ADMIN` | `0` | `1` (dan `READ_ONLY=0`) = aktifkan tool **admin** (31 tool: hapus, uang, kredensial, hak akses, aksi massal) |
+| `LIGHTBILL_ALLOW_ADMIN` | `0` | `1` (dan `READ_ONLY=0`) = aktifkan tool **admin** (33 tool: hapus, uang, kredensial, hak akses, aksi massal) |
 | `LIGHTBILL_ENABLE_RAW_API` | `0` | `1` = aktifkan `lb_api_get` / `lb_api_post` (hanya path `/api/...`) |
+| `LIGHTBILL_OWNER_USERNAME` | — | Akun ber-role `owner`. Dipakai untuk aksi khusus owner (payment gateway, restore backup) |
+| `LIGHTBILL_OWNER_PASSWORD` | — | Password akun owner. JWT-nya di-cache & diperbarui otomatis |
+| `LIGHTBILL_OWNER_TOKEN` | — | Alternatif: JWT owner siap pakai (menang atas username/password) |
+| `LIGHTBILL_OWNER_ALWAYS` | `0` | `1` = semua panggilan memakai sesi owner, bukan `X-AI-Key` |
 
 > Secara default hanya **61 tool baca** yang aktif. Semua tool: `LIGHTBILL_READ_ONLY=0 LIGHTBILL_ALLOW_ADMIN=1 LIGHTBILL_ENABLE_RAW_API=1`. Sebaiknya jangan; aktifkan seperlunya.
 
@@ -100,7 +104,7 @@ Pada tool *update*, parameter yang tidak diisi tidak diubah. Banyak endpoint upd
 
 Setiap tool membawa MCP annotations (`readOnlyHint`, `destructiveHint`) agar client dapat meminta konfirmasi otomatis.
 
-## 🛠️ Daftar Tools (136)
+## 🛠️ Daftar Tools (138)
 
 Tingkat: **R** = read (default aktif), **W** = write, **A** = admin, **raw** = butuh `LIGHTBILL_ENABLE_RAW_API=1`. 
 Kolom izin = permission LightBill yang harus ada di `AI_API_PERMISSIONS` (dari `src/lib/route-policy.ts`).
@@ -208,6 +212,7 @@ Kolom izin = permission LightBill yang harus ada di `AI_API_PERMISSIONS` (dari `
 |  | `lb_job_delete` | A | VIEW_JOBS |
 |  | `lb_activity_logs` | R | VIEW_LOGS |
 | Backup | `lb_backup_export` | A | EXPORT_BACKUP |
+|  | `lb_backup_restore` | A | RESTORE_BACKUP (owner) |
 |  | `lb_backup_logs` | R | EXPORT_BACKUP |
 | Analitik & HR | `lb_analytics_churn` | R | VIEW_ANALYTICS |
 |  | `lb_analytics_forecasting` | R | VIEW_ANALYTICS |
@@ -239,6 +244,7 @@ Kolom izin = permission LightBill yang harus ada di `AI_API_PERMISSIONS` (dari `
 |  | `lb_radius_reset_fup` | W | MANAGE_NETWORK |
 | Tenant & Sistem | `lb_tenant_settings` | R | MANAGE_SETTINGS |
 |  | `lb_tenant_update` | A | MANAGE_SETTINGS |
+|  | `lb_payment_gateway_set` | A | MANAGE_PAYMENT_SETTINGS (owner) |
 |  | `lb_tenant_subscription` | R | staf mana pun |
 |  | `lb_changelog` | R | publik (tanpa izin) |
 | Generic | `lb_api_get` | R raw | sesuai endpoint yang dipanggil (lihat src/lib/route-policy.ts) |
@@ -261,7 +267,7 @@ Kolom izin = permission LightBill yang harus ada di `AI_API_PERMISSIONS` (dari `
 
 1. **Tool tulis tidak aktif lagi secara default.** Set `LIGHTBILL_READ_ONLY=0` (dan `LIGHTBILL_ALLOW_ADMIN=1` untuk tool admin) di konfigurasi client.
 2. **Izin LightBill.** Tambahkan `AI_API_PERMISSIONS` di `.env` LightBill untuk aksi tulis; tanpanya tool tulis memberi HTTP 403.
-3. **Tool hilang/berganti:** `lb_payment_gateway_set` dan `lb_backup_restore` dihapus; `lb_payment_gateway_settings` → `lb_tenant_settings`.
+3. **Tool berganti:** `lb_payment_gateway_settings` → `lb_tenant_settings`. `lb_payment_gateway_set` dan `lb_backup_restore` sempat dihapus di 0.2.0 lalu **dikembalikan** sebagai tool `admin` yang memakai sesi owner.
 4. **Parameter berubah:** antara lain `lb_invoice_generate` (wajib `due_date`), `lb_backup_export` (`modules` array), `lb_inventory_device_create` (`serial_numbers`), `lb_inventory_borrow` (`device_ids` array), `lb_router_test` (`router_id`), dan nilai enum absensi (`in`/`out`) serta job (`install`/`repair`/`maintenance`).
 
 ## 🔄 Sinkronisasi dengan LightBill
@@ -282,7 +288,7 @@ Uji menyeluruh terhadap LightBill yang berjalan (instans **uji** dengan seed dem
 LIGHTBILL_API_KEY=... python scripts/live_check.py http://localhost:3000
 ```
 
-Hasil terhadap LightBill `74af96e`: 136/136 tool terpanggil, 126 lulus; 10 sisanya gagal karena kondisi uji (ID fiktif → 404/409, WhatsApp tak terhubung, sesi RADIUS kosong, secret sudah ada) dan satu bug backend (`DELETE /api/customers` → HTTP 500 bila pelanggan masih punya tagihan).
+Hasil terhadap LightBill `74af96e`: 136/136 tool (138 setelah tool owner dikembalikan) terpanggil, 126 lulus; 10 sisanya gagal karena kondisi uji (ID fiktif → 404/409, WhatsApp tak terhubung, sesi RADIUS kosong, secret sudah ada) dan satu bug backend (`DELETE /api/customers` → HTTP 500 bila pelanggan masih punya tagihan).
 
 ## 🧪 Pengembangan
 
@@ -312,7 +318,7 @@ lightbill-mcp-server/
     ├── __main__.py
     ├── core.py              # HTTP, redaksi, tingkat akses, registrasi tool
     ├── permissions.py       # izin LightBill per tool (dibangkitkan)
-    └── server.py            # 136 tools
+    └── server.py            # 138 tools
 ```
 
 ## 🤝 Kontribusi

@@ -11,6 +11,17 @@ Kompatibilitas backend dicatat per commit LightBill
 
 Acuan: LightBill `74af96e` (2026-12-02). Versi 0.1.3 tidak pernah dirilis; isinya digabung ke sini.
 
+### ✨ Ditambahkan
+
+- **Sesi owner opsional.** `LIGHTBILL_OWNER_USERNAME` + `LIGHTBILL_OWNER_PASSWORD` (atau `LIGHTBILL_OWNER_TOKEN`)
+  membuat server login sebagai akun ber-role `owner` dan mengulang sekali permintaan yang ditolak `403`
+  (AI key selalu berperan admin), sehingga aksi khusus owner tetap bisa dipanggil agent.
+  `LIGHTBILL_OWNER_ALWAYS=1` memakai sesi owner untuk semua panggilan. JWT di-cache dan diperbarui
+  mengikuti klaim `exp`.
+- **`lb_payment_gateway_set`** (tier admin) — ubah gateway Midtrans/Xendit/Tripay/Duitku beserta kuncinya.
+- **`lb_backup_restore`** (tier admin) — pulihkan data dari backup; kini berfungsi melalui sesi owner.
+- Total tool: **136 → 138**.
+
 ### ⚠ Perubahan yang memutus kompatibilitas
 
 - **Default read-only.** Hanya 61 tool baca yang aktif. Tool tulis butuh `LIGHTBILL_READ_ONLY=0`; tool tingkat *admin*
