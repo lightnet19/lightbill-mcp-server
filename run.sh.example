@@ -1,8 +1,13 @@
 #!/bin/bash
-# LightBill MCP Server — shell wrapper (WAJIB untuk FastMCP + Hermes)
-# Copy ke run.sh dan isi LIGHTBILL_API_KEY (jangan commit run.sh berisi key!)
+# LightBill MCP Server — shell wrapper (untuk client yang butuh satu executable, mis. Hermes)
+# Salin ke run.sh dan isi LIGHTBILL_API_KEY (jangan commit run.sh berisi key!)
 cd "$(dirname "$0")"
 export PYTHONUNBUFFERED=1
 export LIGHTBILL_BASE_URL="${LIGHTBILL_BASE_URL:-https://your-lightbill-domain.com}"
 export LIGHTBILL_API_KEY="${LIGHTBILL_API_KEY:-}"
-exec python3 -m lightbill_mcp_server
+# Default: read-only. Aktifkan tahap berikutnya hanya bila perlu (lihat README):
+# export LIGHTBILL_READ_ONLY=0          # izinkan tool tulis
+# export LIGHTBILL_ALLOW_ADMIN=1        # izinkan tool destruktif/kredensial (butuh READ_ONLY=0)
+PY="$PWD/venv/bin/python"
+[ -x "$PY" ] || PY="$(command -v python3)"
+exec "$PY" -m lightbill_mcp_server
