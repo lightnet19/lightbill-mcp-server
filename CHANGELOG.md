@@ -7,7 +7,7 @@ Semua perubahan penting pada proyek ini dicatat di sini. Format mengikuti
 Kompatibilitas backend dicatat per commit LightBill
 ([`lightnet19/LightBill`](https://github.com/lightnet19/LightBill)) yang dipakai sebagai acuan verifikasi.
 
-## [0.2.0] — belum dirilis
+## [0.2.0] — 2026-12-29
 
 Acuan: LightBill `d2494fe` (v5.17.18 + perubahan yang belum dirilis, 2026-12-29). **Anjuran: LightBill ≥ 5.17.17** (sebelum 5.17.9, `lb_router_update` tanpa izin `VIEW_DEVICE_CREDENTIALS` menghapus secret RADIUS). Versi 0.1.3 tidak pernah dirilis; isinya digabung ke sini.
 
@@ -126,7 +126,7 @@ mengosongkan catatan). Parameter yang tidak diisi (`None`) tidak dikirim.
 - `scripts/sync_lightbill.py`: memverifikasi method + path tiap tool terhadap repo LightBill dan membangkitkan `permissions.py`.
 - `scripts/live_check.py`: memanggil seluruh tool terhadap LightBill yang berjalan (instans uji).
 - Validasi skema sebelum request: `Literal` untuk enum, pola `YYYY-MM` / `YYYY-MM-DD`, rentang VLAN, panjang password.
-- Console script `lightbill-mcp-server` (diperlukan oleh `uvx` / MCP Registry); suite tes `pytest` (129 tes, termasuk pemeriksaan README dan CHANGELOG).
+- Console script `lightbill-mcp-server` (diperlukan oleh `uvx` / MCP Registry); suite tes `pytest` (130 tes, termasuk pemeriksaan README dan CHANGELOG).
 
 ### Diverifikasi
 
@@ -144,7 +144,7 @@ mengosongkan catatan). Parameter yang tidak diisi (`None`) tidak dikirim.
 ### Catatan
 
 Versi 0.1.0–0.1.2 di PyPI berisi 134 tool yang belum diverifikasi terhadap backend; lebih dari 25 di antaranya gagal atau
-merusak data seperti diuraikan di atas. Gunakan 0.2.0 setelah dirilis.
+merusak data seperti diuraikan di atas. Gunakan 0.2.0.
 
 ## [0.1.2] — 2026-08-07
 

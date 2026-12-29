@@ -373,7 +373,8 @@ def enum_of(schema, param):
     ("lb_whatsapp_ai_settings_set", "provider", {"openai", "gemini"}),
 ])
 async def test_enum_matches_backend(client, tool, param, expected):
-    tools = {t.name: t.input_schema for t in await client.list_tools()}
+    tools = {t.name: getattr(t, "input_schema", None) or t.inputSchema   # fastmcp 4 / 3
+             for t in await client.list_tools()}
     assert enum_of(tools[tool], param) == expected
 
 
