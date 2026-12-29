@@ -57,7 +57,7 @@ def _base_url() -> str:
 def _redact(obj):
     """Samarkan nilai field rahasia (password, token, API key...) sebelum sampai ke LLM."""
     if isinstance(obj, dict):
-        return {k: ("***REDACTED***" if _SECRET_KEY.search(str(k)) and v not in (None, "", False)
+        return {k: ("***REDACTED***" if _SECRET_KEY.search(str(k)) and v not in (None, "") and not isinstance(v, bool)
                     else _redact(v)) for k, v in obj.items()}
     if isinstance(obj, list):
         return [_redact(i) for i in obj]

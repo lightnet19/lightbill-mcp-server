@@ -9,17 +9,17 @@ Kompatibilitas backend dicatat per commit LightBill
 
 ## [0.2.0] — belum dirilis
 
-Acuan: LightBill `74af96e` (2026-12-02). Versi 0.1.3 tidak pernah dirilis; isinya digabung ke sini.
+Acuan: LightBill `d2494fe` (v5.17.18 + perubahan yang belum dirilis, 2026-12-29). **Anjuran: LightBill ≥ 5.17.17** (sebelum 5.17.9, `lb_router_update` tanpa izin `VIEW_DEVICE_CREDENTIALS` menghapus secret RADIUS). Versi 0.1.3 tidak pernah dirilis; isinya digabung ke sini.
 
 ### ⚠ Perubahan yang memutus kompatibilitas
 
-- **Default read-only.** Hanya 61 tool baca yang aktif. Tool tulis butuh `LIGHTBILL_READ_ONLY=0`; tool tingkat *admin*
+- **Default read-only.** Hanya 65 tool baca yang aktif. Tool tulis butuh `LIGHTBILL_READ_ONLY=0`; tool tingkat *admin*
   (hapus, uang, kredensial, hak akses, aksi massal) butuh tambahan `LIGHTBILL_ALLOW_ADMIN=1`; `lb_api_get`/`lb_api_post`
   butuh `LIGHTBILL_ENABLE_RAW_API=1`. Untuk perilaku lama: set ketiganya.
 - **Tool dihapus:** `lb_backup_restore` (endpoint-nya menerima unggahan file multipart dan khusus owner).
 - **`lb_payment_gateway_set` pindah ke tingkat *owner*** (opt-in; `lib/auth.ts` menolaknya untuk AI key):
   butuh `LIGHTBILL_READ_ONLY=0`, `LIGHTBILL_ALLOW_ADMIN=1`, `LIGHTBILL_ENABLE_OWNER_TOOLS=1`, dan `LIGHTBILL_OWNER_TOKEN`.
-  `payment_gateway` kini `none` / `midtrans` / `xendit` / `tripay` / `duitku` / `simulator`.
+  `payment_gateway` kini `none` / `midtrans` / `xendit` / `tripay` / `duitku` / `sumopod` / `simulator`.
 - **Tool diganti nama:** `lb_payment_gateway_settings` → `lb_tenant_settings`.
 - **`lb_router_test`:** parameter `host`/`port` diganti `router_id` (menguji router tersimpan lewat `GET /api/routers/test?id=`).
 - **Nilai enum berubah:**
@@ -50,8 +50,11 @@ Acuan: LightBill `74af96e` (2026-12-02). Versi 0.1.3 tidak pernah dirilis; isiny
   | `lb_hr_incentives` | `period` (YYYY-MM) wajib |
   | `lb_ticket_create` | `message` wajib |
   | `lb_job_create` | `staff_id` wajib |
+  | `lb_field_registration_reject` | `reason` wajib (backend selalu menolak tanpa alasan) |
   | `lb_tenant_update` | `charge_fee_to_customer` dihapus (khusus owner); tambah `ppn_rate` |
 
+- **`lb_whatsapp_stop` pindah ke tingkat *admin*:** tool ini logout dan menghapus sesi login (harus scan QR lagi).
+  Untuk jeda sementara gunakan `lb_whatsapp_disconnect`.
 - **Nilai default** `lb_job_create.job_type` kini `install`, `lb_attendance_check_in.att_type` kini `in`.
 
 ### Diperbaiki
@@ -64,15 +67,19 @@ Panggilan yang sebelumnya selalu ditolak backend (HTTP 400/404/405) atau hasilny
 - `lb_isolir_lookup` mengirim `q`; backend membaca `query`.
 - `lb_staff_update` dan `lb_template_update` tidak mengirim field yang diwajibkan backend, sehingga update parsial selalu gagal.
 - `lb_invoice_generate` tidak mengirim `dueDate`.
+- `lb_inventory_consumable_create` tanpa `unit` selalu ditolak; kini default `pcs`.
+- Izin pada deskripsi tool WhatsApp, job, dan `lb_invoice_mark_paid` kini menyebut izin tambahan yang diperiksa handler.
+- Nilai boolean (mis. `hasApiKey`) tidak lagi ikut disamarkan.
 - `lb_whatsapp_send` kini memvalidasi format nomor `62xxxxxxxx` sebelum dikirim.
 
 Update yang diam-diam **menghapus data** karena endpoint LightBill menimpa seluruh record
 (tool kini mengambil data saat ini lalu mengirim ulang nilai lama bersama perubahan):
 
-- `lb_router_update`: VPN, tunnel, RADIUS, dan `connectionMode` ter-reset. Bila router memakai RADIUS dan
-  `radiusSecret` tidak terbaca (butuh `VIEW_DEVICE_CREDENTIALS`), update ditolak agar secret tidak terhapus.
+- `lb_router_update`: VPN, tunnel, RADIUS, dan `connectionMode` ter-reset. Secret RADIUS yang tidak terbaca
+  (tanpa `VIEW_DEVICE_CREDENTIALS`) tidak dikirim; LightBill ≥ 5.17.9 mempertahankannya.
 - `lb_olt_update`: `model`, `port`, `protocol`, `connectMode`, VPN, `agentUrl` ter-reset.
 - `lb_expense_update`: tanggal berganti ke hari ini, deskripsi kosong.
+- `lb_payroll_profile_create`: tunjangan dan insentif yang tidak diisi menjadi 0.
 - `lb_mitra_edit`: komisi kembali ke 10%.
 - `lb_package_update`: batas FUP terhapus (kini ada `fup_limit` dan `clear_fup`).
 - `lb_odc_update`, `lb_odp_update`: lokasi, koordinat, kapasitas, dan catatan ter-null.
@@ -100,6 +107,17 @@ mengosongkan catatan). Parameter yang tidak diisi (`None`) tidak dikirim.
   tetap mengikat tool lain. Tidak ada login username/password (menghindari password di environment, 2FA, dan login berulang).
 - Tool baru: `lb_list_olts`, `lb_router_pppoe_traffic`, `lb_router_sync_action` (push / fix / import),
   `lb_router_delete_pppoe_secret`, `lb_tenant_settings`.
+- Tool untuk fitur LightBill 5.8 – 5.17:
+  - gangguan jaringan: `lb_incident_list`, `lb_incident_create`, `lb_incident_update`, `lb_incident_resolve`,
+    `lb_incident_notice_preview`, `lb_incident_notice_send` (admin: WhatsApp massal);
+  - pelanggan: `lb_customer_connection`, `lb_customer_grace_period`; router: `lb_router_ping_all`;
+  - deposit mitra: `lb_mitra_deposit_approve` (admin), `lb_mitra_deposit_reject`;
+  - WhatsApp: `lb_whatsapp_disconnect`, `lb_whatsapp_ai_settings_set` (admin; API key AI tetap diisi di dashboard).
+- Parameter baru: `fup_rate_limit` (paket), `bill_usage_on_stop` / `grace_reconnects` (`lb_tenant_update`; butuh LightBill setelah 5.17.18),
+  `sumopod_*` (`lb_payment_gateway_set`), `date` / `month` / `year` (laporan keuangan), `limit` (syslog),
+  filter dan halaman pada `lb_activity_logs`.
+- Deskripsi tool memperingatkan efek baru backend: tagihan akhir saat pelanggan dinonaktifkan, tagihan bulan terlewat saat
+  jadwal tagih diubah, `routerError`, dan penolakan hapus (HTTP 409) bila data masih punya riwayat.
 - Filter pada tool daftar: pelanggan, tagihan, staf, tiket, job, chat, absensi, pengeluaran, perangkat dan bahan inventaris.
 - Parameter baru yang didukung backend, antara lain: pelanggan (`billing_mode`, `billing_day`, `lat`, `lng`),
   router (`auth_mode`, VPN, tunnel, RADIUS), OLT (`connect_mode`, `agent_url`), paket (`shared_users`, `mac_lock`, `fup_limit`, `is_active`),
@@ -108,19 +126,19 @@ mengosongkan catatan). Parameter yang tidak diisi (`None`) tidak dikirim.
 - `scripts/sync_lightbill.py`: memverifikasi method + path tiap tool terhadap repo LightBill dan membangkitkan `permissions.py`.
 - `scripts/live_check.py`: memanggil seluruh tool terhadap LightBill yang berjalan (instans uji).
 - Validasi skema sebelum request: `Literal` untuk enum, pola `YYYY-MM` / `YYYY-MM-DD`, rentang VLAN, panjang password.
-- Console script `lightbill-mcp-server` (diperlukan oleh `uvx` / MCP Registry); suite tes `pytest` (111 tes, termasuk pemeriksaan README dan CHANGELOG).
+- Console script `lightbill-mcp-server` (diperlukan oleh `uvx` / MCP Registry); suite tes `pytest` (129 tes, termasuk pemeriksaan README dan CHANGELOG).
 
 ### Diverifikasi
 
-- `scripts/sync_lightbill.py`: 137/137 tool cocok dengan route dan policy LightBill `74af96e`.
-- `scripts/live_check.py` terhadap LightBill lokal (seed demo, MikroTik simulasi): 136/136 tool non-owner terpanggil, 126 lulus.
-  10 lainnya gagal karena kondisi uji (ID fiktif → 404/409, WhatsApp tak terhubung, sesi RADIUS kosong, secret sudah ada)
-  dan satu bug backend: `DELETE /api/customers` → HTTP 500 bila pelanggan masih punya tagihan (error foreign key tidak ditangani).
+- `scripts/sync_lightbill.py`: 150/150 tool cocok dengan route dan policy LightBill `d2494fe`.
+- `scripts/live_check.py` terhadap LightBill lokal (seed demo, MikroTik simulasi): 150/150 tool terpanggil, 136 lulus.
+  14 lainnya ditolak backend karena kondisi uji (ID fiktif → 404/409, WhatsApp tak terhubung, sesi RADIUS kosong, secret
+  sudah ada, pelanggan/karyawan punya riwayat).
+- `lb_router_update` dengan AI key tanpa `VIEW_DEVICE_CREDENTIALS`: secret RADIUS tetap tersimpan.
 
 ### Diketahui
 
-- `PUT /api/olt/[id]` pada LightBill mengembalikan password OLT dalam bentuk terbaca walau pemanggil tidak punya
-  `VIEW_DEVICE_CREDENTIALS`; MCP menyamarkannya, tetapi perbaikan sebenarnya ada di backend.
+- Blast WhatsApp, tagihan manual, dan hapus tagihan tidak punya tool khusus.
 - Tool daftar pelanggan, tagihan, dan sesi RADIUS belum berpaginasi (backend tidak menyediakannya); gunakan filter.
 
 ### Catatan

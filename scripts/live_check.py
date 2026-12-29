@@ -20,6 +20,9 @@ if len(sys.argv) < 2:
 _url = sys.argv[1]
 if urlparse(_url).hostname not in ("localhost", "127.0.0.1") and "--bukan-produksi" not in sys.argv:
     sys.exit("Menolak: URL bukan localhost. Tambahkan --bukan-produksi bila yakin ini instans uji.")
+# Tool owner ikut diuji hanya bila LIGHTBILL_OWNER_TOKEN diisi (JWT owner instans uji).
+if os.environ.get("LIGHTBILL_OWNER_TOKEN"):
+    os.environ["LIGHTBILL_ENABLE_OWNER_TOOLS"] = "1"
 os.environ.update(LIGHTBILL_READ_ONLY="0", LIGHTBILL_ALLOW_ADMIN="1", LIGHTBILL_ENABLE_RAW_API="1",
                   LIGHTBILL_BASE_URL=_url)
 import httpx  # noqa: E402
@@ -89,6 +92,9 @@ async def main():
         cust = items(await raw("/api/customers"))[0]["id"]
         await call("lb_customer_sessions", customer_id=cust)
         await call("lb_customer_usage", customer_id=cust)
+        await call("lb_finance_monthly", month="2026-11")
+        await call("lb_activity_logs", limit=5, start_date="2026-01-01")
+        await call("lb_router_ping_all")
 
         routers = items(await raw("/api/routers"))
         rid = routers[0]["id"]
@@ -112,6 +118,13 @@ async def main():
                                            f"verifikasi notes={cur.get('notes')!r} address={cur.get('address')!r}"))
             await call("lb_customer_suspend", customer_id=new_cust, reason="uji")
             await call("lb_customer_reactivate", customer_id=new_cust)
+            await call("lb_customer_connection", customer_id=new_cust)
+            await call("lb_customer_update", customer_id=new_cust, status="isolir")
+            await call("lb_customer_grace_period", customer_id=new_cust, until="2099-12-31", reason="uji")
+            cur = next(x for x in items(await raw("/api/customers")) if x["id"] == new_cust)
+            R["lb_customer_grace_period"].append((cur["status"] == "active" and bool(cur.get("gracePeriodUntil")),
+                                                 f"verifikasi status={cur['status']} until={cur.get('gracePeriodUntil')}"))
+            await call("lb_customer_grace_period", customer_id=new_cust, until=None)
             await call("lb_router_sync_action", router_id=rid, action="push", customer_id=new_cust)
 
         # ── staf ──
@@ -130,12 +143,13 @@ async def main():
 
         # ── paket ──
         ok, d = await call("lb_package_create", name="MCP 20M", price=150000, speed="20M/20M", profile_name="20M",
-                           fup_limit=300)
+                           fup_limit=300, fup_rate_limit="2 Mbps")
         new_pkg = d.get("id") if isinstance(d, dict) else None
         if new_pkg:
             await call("lb_package_update", package_id=new_pkg, price=0)
             p = next(x for x in items(await raw("/api/packages")) if x["id"] == new_pkg)
-            R["lb_package_update"].append((p["price"] == 0 and p.get("fupLimit") == 300, f"verifikasi price={p['price']} fup={p.get('fupLimit')}"))
+            R["lb_package_update"].append((p["price"] == 0 and p.get("fupLimit") == 300 and p.get("fupRateLimit") == "2M/2M",
+                                            f"verifikasi price={p['price']} fup={p.get('fupLimit')} rate={p.get('fupRateLimit')}"))
 
         # ── template ──
         ok, d = await call("lb_template_create", title="MCP T", content="Halo {nama}", template_type="custom")
@@ -217,6 +231,18 @@ async def main():
         p = next(x for x in items(await raw("/api/network/odp"), "odps") if x["id"] == odp)
         R["lb_odp_update"].append((p["capacity"] == 16 and p["odcId"] == odc, f"verifikasi cap={p['capacity']} odc={p['odcId']}"))
 
+        # ── gangguan jaringan ──
+        await call("lb_incident_list")
+        ok, d = await call("lb_incident_create", scope="odp", target_id=odp, title="Kabel putus (uji)",
+                           estimated_end="2099-01-01T18:00:00+07:00")
+        inc = next((i["id"] for i in (await raw("/api/network/incidents"))["active"] if i.get("odpId") == odp), "tidak-ada")
+        await call("lb_incident_update", incident_id=inc, title="Kabel putus 2", estimated_end="")
+        i = next(x for x in (await raw("/api/network/incidents"))["active"] if x["id"] == inc)
+        R["lb_incident_update"].append((i["title"] == "Kabel putus 2" and i["estimatedEnd"] is None, f"verifikasi {i['title']}/{i['estimatedEnd']}"))
+        await call("lb_incident_notice_preview", incident_id=inc, kind="start")
+        await call("lb_incident_notice_send", incident_id=inc, kind="start")
+        await call("lb_incident_resolve", incident_id=inc)
+
         # ── tiket & chat ──
         ok, d = await call("lb_ticket_create", customer_id=cust, subject="Internet mati", message="Sejak pagi",
                            category="GANGGUAN", priority="HIGH")
@@ -244,7 +270,10 @@ async def main():
         await call("lb_backup_export", modules=["packages"])
         await call("lb_analytics_settings_set", churn_algorithm_mode="HEURISTIC")
         if staff_id:
-            await call("lb_payroll_profile_create", staff_id=staff_id, base_salary=2500000)
+            await call("lb_payroll_profile_create", staff_id=staff_id, base_salary=2500000, daily_allowance=50000)
+            await call("lb_payroll_profile_create", staff_id=staff_id, base_salary=2600000)
+            pr = next(x for x in items(await raw("/api/hr/payroll-profiles")) if x["id"] == staff_id)["payrollProfile"]
+            R["lb_payroll_profile_create"].append((pr["dailyAllowance"] == 50000 and pr["baseSalary"] == 2600000, f"verifikasi {pr}"))
         await call("lb_payroll_generate", period="2026-11")
 
         # ── inventaris ──
@@ -265,15 +294,27 @@ async def main():
         # ── WhatsApp (engine lokal mungkin tak tersedia) ──
         await call("lb_whatsapp_send", phone="6281200001111", message="uji")
         await call("lb_whatsapp_start")
+        await call("lb_whatsapp_disconnect")
         await call("lb_whatsapp_stop")
+        await call("lb_whatsapp_ai_settings_set", persona_name="Lia", hourly_limit=15)
+        ai = (await raw("/api/whatsapp"))["ai"]
+        R["lb_whatsapp_ai_settings_set"].append((ai["personaName"] == "Lia" and ai["hourlyLimit"] == 15, f"verifikasi {ai}"))
 
         # ── tenant ──
-        await call("lb_tenant_update", address="Jl. Raya Jember", enable_ppn=False)
+        await call("lb_tenant_update", address="Jl. Raya Jember", enable_ppn=False, bill_usage_on_stop=False)
+        t = await raw("/api/tenant")
+        R["lb_tenant_update"].append((t["billUsageOnStop"] is False and t["graceReconnects"] is True, "verifikasi otomatisasi penagihan"))
+        if "lb_payment_gateway_set" in tools:
+            await call("lb_payment_gateway_set", payment_gateway="simulator")
+            R["lb_payment_gateway_set"].append(((await raw("/api/tenant"))["paymentGateway"] == "simulator", "verifikasi gateway"))
         await call("lb_api_post", path="/api/customers", body=json.dumps({"action": "set_grace_period", "customerId": cust}))
 
         # ── registrasi lapangan (buat 2 via API teknisi tak tersedia; panggil dengan id palsu → 404 diharapkan) ──
         await call("lb_field_registration_approve", registration_id="tidak-ada")
         await call("lb_field_registration_reject", registration_id="tidak-ada", reason="uji")
+
+        await call("lb_mitra_deposit_approve", request_id="tidak-ada")
+        await call("lb_mitra_deposit_reject", request_id="tidak-ada")
 
         # ── radius (tanpa sesi → error diharapkan dari backend, bukan dari bentuk request) ──
         await call("lb_radius_kick", session_id="tidak-ada")

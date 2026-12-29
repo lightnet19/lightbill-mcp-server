@@ -18,6 +18,16 @@ ROOT = Path(__file__).resolve().parent.parent
 SERVER = ROOT / "lightbill_mcp_server" / "server.py"
 OUT = ROOT / "lightbill_mcp_server" / "permissions.py"
 OWNER_TOOLS: set[str] = set()  # tool tier "owner": tambah catatan izin khusus owner
+# Izin tambahan yang diperiksa di dalam handler per aksi (tidak ada di route-policy); keberadaannya diverifikasi.
+HANDLER_ACTIONS = {
+    "lb_invoice_mark_paid": "VERIFY_PAYMENTS",
+    "lb_job_create": "MANAGE_JOBS",
+    "lb_job_delete": "MANAGE_JOBS",
+    "lb_whatsapp_start": "MANAGE_MESSAGING",
+    "lb_whatsapp_disconnect": "MANAGE_MESSAGING",
+    "lb_whatsapp_stop": "MANAGE_MESSAGING",
+    "lb_whatsapp_ai_settings_set": "MANAGE_MESSAGING",
+}
 OWNER_ACTIONS = {"lb_payment_gateway_set": "MANAGE_PAYMENT_SETTINGS (khusus owner)"}  # lib/auth.ts canOwnerAction
 METHOD_RE = re.compile(r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b")
 
@@ -109,6 +119,13 @@ def main() -> int:
             if p not in parts:
                 parts.append(p)
         specific = [p for p in parts if p not in ("staf mana pun", "publik (tanpa izin)")]
+        extra = HANDLER_ACTIONS.get(name)
+        if extra:
+            handler = app / "src" / "app" / (hit.lstrip("/") + "/route.ts")
+            if f"Action.{extra}" not in handler.read_text(encoding="utf-8"):
+                errors.append(f"{name}: Action.{extra} tidak lagi diperiksa di {hit}")
+            elif extra not in specific:
+                specific.append(extra)
         perms[name] = " + ".join(specific or parts)
         if name in OWNER_TOOLS:
             if name not in OWNER_ACTIONS:
