@@ -73,6 +73,6 @@ async def test_empty_change_rejected(seen):
 
 
 def test_gateway_values_match_backend_schema():
-    # prisma/schema.prisma: paymentGateway @default("none") // none, midtrans, xendit, tripay, duitku, simulator
+    # prisma/schema.prisma: paymentGateway @default("none") // none, midtrans, xendit, tripay, duitku, sumopod, simulator
     from typing import get_args
-    assert set(get_args(s.PaymentGateway)) == {"none", "midtrans", "xendit", "tripay", "duitku", "simulator"}
+    assert set(get_args(s.PaymentGateway)) == {"none", "midtrans", "xendit", "tripay", "duitku", "sumopod", "simulator"}

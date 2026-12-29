@@ -1,4 +1,4 @@
-"""Kontrak MCP ↔ handler LightBill (lightbill-app/src/app/api/**/route.ts @ 74af96e)."""
+"""Kontrak MCP ↔ handler LightBill (lightbill-app/src/app/api/**/route.ts @ d2494fe, v5.17.18)."""
 import importlib
 import json
 
@@ -159,11 +159,11 @@ async def test_router_update_preserves_config(api):
     assert b["publicPort"] == 8443 and b["version"] == "v6" and "password" not in b and "_count" not in b
 
 
-async def test_router_update_refuses_to_wipe_radius_secret(api):
+async def test_router_update_unreadable_radius_secret_is_left_to_backend(api):
+    # Tanpa VIEW_DEVICE_CREDENTIALS secret tidak terbaca; LightBill >= 5.17.9 mempertahankannya bila tidak dikirim.
     api.routes[("GET", "/api/routers")] = [{**ROUTER, "authMode": "radius"}]
-    with pytest.raises(ToolError, match="radius"):
-        await s.lb_router_update("r1", notes="y")
-    assert all(c.method == "GET" for c in api.calls)
+    await s.lb_router_update("r1", notes="y")
+    assert "radiusSecret" not in last(api)[2] and last(api)[2]["authMode"] == "radius"
     await s.lb_router_update("r1", notes="y", radius_secret="s3cret")
     assert last(api)[2]["radiusSecret"] == "s3cret"
 
@@ -235,6 +235,101 @@ async def test_merge_never_writes_redacted_values(api):
     assert last(api)[2]["radiusSecret"] == "real"
 
 
+# ── LightBill 5.8 – 5.17.18 ─────────────────────────────────────────────
+async def test_grace_period_set_and_clear(api):
+    await s.lb_customer_grace_period("c1", "2026-12-31", "gajian")
+    assert last(api) == ("POST", "/api/customers", {"action": "set_grace_period", "customerId": "c1",
+                                                    "gracePeriodUntil": "2026-12-31", "gracePeriodReason": "gajian"})
+    await s.lb_customer_grace_period("c1", None)
+    assert last(api)[2]["gracePeriodUntil"] is None
+
+
+async def test_connection_and_ping_all(api):
+    await s.lb_customer_connection("c1")
+    assert last(api)[:2] == ("GET", "/api/customers/c1/connection")
+    await s.lb_router_ping_all()
+    assert last(api)[:2] == ("POST", "/api/routers/ping")
+
+
+async def test_incident_bodies(api):
+    path = ("POST", "/api/network/incidents")
+    await s.lb_incident_create("odp", "p1", "Kabel putus", estimated_end="2026-12-29T18:00:00+07:00")
+    assert last(api) == (*path, {"action": "create", "scope": "odp", "targetId": "p1", "title": "Kabel putus",
+                                 "estimatedEnd": "2026-12-29T18:00:00+07:00"})
+    await s.lb_incident_update("i1", description="")
+    assert last(api) == (*path, {"action": "update", "id": "i1", "description": ""})
+    with pytest.raises(ToolError):
+        await s.lb_incident_update("i1")
+    await s.lb_incident_resolve("i1")
+    assert last(api)[2] == {"action": "resolve", "id": "i1"}
+    await s.lb_incident_notice_preview("i1", "start")
+    assert last(api)[2] == {"action": "notice_preview", "id": "i1", "kind": "start"}
+    await s.lb_incident_notice_send("i1", "resolved")
+    assert last(api)[2] == {"action": "notice_send", "id": "i1", "kind": "resolved"}
+
+
+async def test_mitra_deposit_answers(api):
+    await s.lb_mitra_deposit_approve("t1")
+    assert last(api) == ("POST", "/api/mitra", {"action": "approve_deposit", "id": "t1"})
+    await s.lb_mitra_deposit_reject("t1")
+    assert last(api)[2] == {"action": "reject_deposit", "id": "t1"}
+
+
+async def test_whatsapp_disconnect_and_ai_settings(api):
+    await s.lb_whatsapp_disconnect()
+    assert last(api)[2] == {"action": "disconnect_local"}
+    await s.lb_whatsapp_ai_settings_set(enabled=False, persona_name="Lia", hourly_limit=10)
+    assert last(api)[2] == {"action": "save_ai_settings", "ai": {"enabled": False, "personaName": "Lia", "hourlyLimit": 10}}
+
+
+def test_risky_new_tools_are_admin():
+    # kirim massal, uang, dan logout yang menghapus sesi tidak boleh aktif di tingkat write
+    for n in ("lb_incident_notice_send", "lb_mitra_deposit_approve", "lb_whatsapp_stop", "lb_whatsapp_ai_settings_set"):
+        assert s.TIERS[n] == "admin", n
+
+
+async def test_package_fup_rate(api):
+    await s.lb_package_create("P", 1, fup_limit=100, fup_rate_limit="2M/2M")
+    assert last(api)[2]["fupRateLimit"] == "2M/2M"
+    await s.lb_package_update("p1", price=5, fup_limit=9)
+    assert "fupRateLimit" not in last(api)[2]          # tidak dikirim = tidak diubah
+    await s.lb_package_update("p1", fup_limit=9, fup_rate_limit="")
+    assert last(api)[2]["fupRateLimit"] == ""
+
+
+async def test_tenant_billing_automation(api):
+    await s.lb_tenant_update(bill_usage_on_stop=False, grace_reconnects=True)
+    assert last(api)[2] == {"billUsageOnStop": False, "graceReconnects": True}
+
+
+async def test_payroll_profile_keeps_other_amounts(api):
+    api.routes[("GET", "/api/hr/payroll-profiles")] = [{"id": "s1", "payrollProfile": {
+        "baseSalary": 1, "dailyAllowance": 20, "ticketIncentive": 30, "installIncentive": 40}}, {"id": "s2", "payrollProfile": None}]
+    await s.lb_payroll_profile_create("s1", 500, ticket_incentive=0)
+    assert last(api)[2] == {"staffId": "s1", "baseSalary": 500, "dailyAllowance": 20, "ticketIncentive": 0, "installIncentive": 40}
+    await s.lb_payroll_profile_create("s2", 500)
+    assert last(api)[2] == {"staffId": "s2", "baseSalary": 500}
+
+
+async def test_report_and_log_params(api):
+    await s.lb_finance_monthly("2026-11")
+    assert dict(api.calls[-1].url.params) == {"month": "2026-11"}
+    await s.lb_activity_logs(action="invoice_delete", page=2)
+    assert dict(api.calls[-1].url.params) == {"action": "invoice_delete", "page": "2", "limit": "50"}
+
+
+async def test_required_backend_fields_always_sent(api):
+    await s.lb_inventory_consumable_create("kabel", "Dropcore", 5)
+    assert last(api)[2]["unit"] == "pcs"
+    await s.lb_field_registration_reject("r1", "data ganda")
+    assert last(api)[2] == {"reason": "data ganda"}
+
+
+async def test_booleans_are_not_redacted(api):
+    api.state["json"] = {"ai": {"hasApiKey": True, "apiKey": "sk-1"}}
+    assert json.loads(await s.lb_whatsapp_status()) == {"ai": {"hasApiKey": True, "apiKey": "***REDACTED***"}}
+
+
 # ── Validasi skema sebelum request ─────────────────────────────────────
 @pytest.fixture
 async def client(monkeypatch):
@@ -273,6 +368,9 @@ def enum_of(schema, param):
     ("lb_ticket_create", "category", {"GANGGUAN", "TAGIHAN", "MUTASI", "GANTI_PASSWORD", "LAINNYA"}),
     ("lb_customer_create", "status", {"active", "isolir", "nonaktif"}),
     ("lb_analytics_settings_set", "churn_algorithm_mode", {"HEURISTIC", "AI"}),
+    ("lb_incident_create", "scope", {"router", "odc", "odp"}),
+    ("lb_incident_notice_send", "kind", {"start", "resolved"}),
+    ("lb_whatsapp_ai_settings_set", "provider", {"openai", "gemini"}),
 ])
 async def test_enum_matches_backend(client, tool, param, expected):
     tools = {t.name: t.input_schema for t in await client.list_tools()}
@@ -289,6 +387,9 @@ async def test_enum_matches_backend(client, tool, param, expected):
     ("lb_mitra_edit", {"mitra_id": "m", "commission_rate": 10}),
     ("lb_whatsapp_send", {"phone": "+6281234", "message": "x"}),
     ("lb_backup_export", {"modules": ["semua"]}),
+    ("lb_customer_grace_period", {"customer_id": "c"}),   # until wajib eksplisit (null = cabut)
+    ("lb_field_registration_reject", {"registration_id": "r"}),
+    ("lb_incident_create", {"scope": "odp", "target_id": "p", "title": "x", "estimated_end": "besok"}),
 ])
 async def test_invalid_input_rejected_before_request(client, api, tool, args):
     with pytest.raises(ToolError):

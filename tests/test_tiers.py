@@ -10,7 +10,7 @@ from lightbill_mcp_server.permissions import TOOL_PERMISSIONS
 
 ENV = ["LIGHTBILL_READ_ONLY", "LIGHTBILL_ALLOW_ADMIN", "LIGHTBILL_ENABLE_RAW_API",
        "LIGHTBILL_ENABLE_OWNER_TOOLS", "LIGHTBILL_OWNER_TOKEN"]
-TOTAL = 137
+TOTAL = 150
 OWNER_TOOLS = {"lb_payment_gateway_set"}
 
 
