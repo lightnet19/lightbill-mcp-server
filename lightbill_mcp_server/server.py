@@ -34,6 +34,7 @@ TemplateType = Literal["invoice", "reminder", "isolir", "aktivasi", "custom"]
 AttendanceType = Literal["in", "out"]                                          # in = masuk, out = pulang
 VoucherMode = Literal["vc", "up"]
 VoucherChars = Literal["lower", "upper", "upplow", "num", "mix", "mix1", "mix2"]
+PaymentGateway = Literal["none", "midtrans", "xendit", "tripay", "duitku", "sumopod", "simulator"]  # Tenant.paymentGateway
 Priority = Literal["LOW", "NORMAL", "HIGH", "URGENT"]
 TicketCategory = Literal["GANGGUAN", "TAGIHAN", "MUTASI", "GANTI_PASSWORD", "LAINNYA"]
 TicketStatus = Literal["OPEN", "IN_PROGRESS", "PENDING", "RESOLVED", "CLOSED"]
@@ -46,9 +47,16 @@ StockAction = Literal["ADDED", "CONSUMED", "DAMAGED"]
 BackupModule = Literal["customers", "invoices", "packages", "routers", "staff", "expenses"]
 ChurnMode = Literal["HEURISTIC", "AI"]
 SyncAction = Literal["push", "fix", "import"]
+IncidentScope = Literal["router", "odc", "odp"]                                # lib/network-incidents.ts
+NoticeKind = Literal["start", "resolved"]                                      # lib/incident-notices.ts
+AiProvider = Literal["openai", "gemini"]                                       # lib/ai/provider.ts
 Period = Annotated[str, Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$", description="Format YYYY-MM")]
+Year = Annotated[str, Field(pattern=r"^\d{4}$", description="Format YYYY")]
+DateTimeStr = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})$",
+                                   description="ISO 8601 dengan zona waktu, mis. 2026-12-29T18:00:00+07:00")]
 Date = Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="Format YYYY-MM-DD")]
 Vlan = Annotated[int, Field(ge=1, le=4094)]
+Salary = Annotated[int, Field(ge=0, le=1_000_000_000)]
 Password8 = Annotated[str, Field(min_length=8)]
 Commission = Annotated[float, Field(ge=0, le=1, description="Pecahan 0–1 (0.1 = 10%)")]
 
@@ -79,8 +87,14 @@ async def lb_customer_sessions(customer_id: str) -> str:
 
 @tool("read")
 async def lb_customer_usage(customer_id: str) -> str:
-    """Pemakaian bandwidth pelanggan tertentu."""
+    """Pemakaian bandwidth pelanggan tertentu (12 bulan terakhir)."""
     return await _request("GET", f"/api/customers/{_q(customer_id)}/usage")
+
+
+@tool("read")
+async def lb_customer_connection(customer_id: str) -> str:
+    """Cek LANGSUNG ke router apakah sesi PPPoE pelanggan sedang tersambung (IP, MAC, uptime)."""
+    return await _request("GET", f"/api/customers/{_q(customer_id)}/connection")
 
 
 @tool("write")
@@ -102,7 +116,8 @@ async def lb_customer_create(
     notes: str = "",
 ) -> str:
     """TAMBAH pelanggan baru (router_id & package_id dari lb_list_routers / lb_list_packages).
-    pppoe_user harus unik per ISP."""
+    pppoe_user harus unik per ISP. Akun langsung dibuat di router; bila gagal, respons memuat routerError
+    dan kredensial tidak dikirim ke pelanggan. Bila berhasil, kredensial dikirim otomatis ke nomor pelanggan."""
     body = {
         "name": name, "phone": phone, "routerId": router_id, "packageId": package_id,
         "address": address or None, "pppoeUser": pppoe_user or None, "pppoePass": pppoe_pass or None,
@@ -132,7 +147,9 @@ async def lb_customer_update(
     notes: str | None = None,
 ) -> str:
     """EDIT data pelanggan (PUT parsial: field yang tidak diisi tidak diubah).
-    address/notes/ip_address = "" untuk mengosongkan."""
+    address/notes/ip_address = "" untuk mengosongkan. Router ikut diperbarui; periksa routerError pada respons.
+    PERHATIAN, dapat menerbitkan tagihan: status 'nonaktif' menagih hari terpakai (finalBills, bila
+    bill_usage_on_stop aktif); mengubah payment_type/billing_mode/billing_day menagih bulan yang terlewat (billedNow)."""
     body: dict = {"id": customer_id}
     if name: body["name"] = name
     if phone: body["phone"] = phone
@@ -146,22 +163,33 @@ async def lb_customer_update(
 
 @tool("admin")
 async def lb_customer_delete(customer_id: str) -> str:
-    """HAPUS pelanggan. Tidak bisa dibatalkan! Backend saat ini gagal (HTTP 500) bila pelanggan masih punya
-    tagihan/tiket terkait; pertimbangkan status 'nonaktif' lewat lb_customer_update."""
+    """HAPUS pelanggan beserta akun PPPoE-nya di router. Tidak bisa dibatalkan! Ditolak (HTTP 409) bila pelanggan
+    punya riwayat tagihan/tiket; gunakan status 'nonaktif' lewat lb_customer_update."""
     return await _request("DELETE", "/api/customers", {"id": customer_id})
 
 
 @tool("write")
 async def lb_customer_suspend(customer_id: str, reason: str = "") -> str:
-    """ISOLIR sementara pelanggan: status → isolir, profil PPPoE → isolir, sesi aktif diputus."""
+    """BERHENTI SEMENTARA: status → isolir, profil PPPoE → isolir, sesi aktif diputus. Hari berhenti tidak ditagih.
+    Bila router gagal dihubungi, respons memuat routerError."""
     return await _request("POST", "/api/customers", _put(
         {"action": "suspend_temporary", "customerId": customer_id}, reason=reason or None))
 
 
 @tool("write")
 async def lb_customer_reactivate(customer_id: str) -> str:
-    """AKTIFKAN kembali pelanggan yang sedang isolir sementara."""
+    """AKTIFKAN kembali pelanggan dari berhenti sementara (tagihannya disesuaikan otomatis)."""
     return await _request("POST", "/api/customers", {"action": "reactivate_from_suspend", "customerId": customer_id})
+
+
+@tool("write")
+async def lb_customer_grace_period(customer_id: str, until: Date | None, reason: str = "") -> str:
+    """PENANGGUHAN pembayaran sampai akhir hari `until` (YYYY-MM-DD); until=null mencabut penangguhan.
+    Pelanggan yang terisolir karena tagihan langsung dinyalakan kembali (bila grace_reconnects aktif),
+    lalu diisolir lagi otomatis bila tanggalnya lewat tanpa pembayaran."""
+    return await _request("POST", "/api/customers", {
+        "action": "set_grace_period", "customerId": customer_id, "gracePeriodUntil": until,
+        "gracePeriodReason": reason or None})
 
 
 # ── Karyawan (Staff) ───────────────────────────────────
@@ -196,7 +224,8 @@ async def lb_staff_update(
 
 @tool("admin")
 async def lb_staff_delete(staff_id: str) -> str:
-    """HAPUS karyawan. Tidak bisa dibatalkan!"""
+    """HAPUS karyawan. Tidak bisa dibatalkan! Ditolak (HTTP 409) bila punya riwayat gaji/absensi/insentif/inventaris/
+    pekerjaan; nonaktifkan lewat lb_staff_update(is_active=false)."""
     return await _request("POST", "/api/staff", {"action": "delete", "id": staff_id})
 
 
@@ -227,13 +256,14 @@ async def lb_invoice_generate(
 
 @tool("read")
 async def lb_payment_verification_list() -> str:
-    """Daftar bukti bayar transfer yang menunggu verifikasi."""
+    """Daftar bukti bayar transfer yang menunggu verifikasi (billTotal = total tagihan yang harus tertutup)."""
     return await _request("GET", "/api/finance/verifikasi")
 
 
 @tool("admin")
 async def lb_payment_verification_approve(verification_id: str, notes: str = "") -> str:
-    """SETUJUI bukti bayar transfer → tagihan otomatis lunas."""
+    """SETUJUI bukti bayar transfer → semua tagihan pada bukti itu lunas (nilai penuh; bandingkan dulu nominal transfer
+    dengan billTotal di lb_payment_verification_list). Bukti tanpa tagihan melunasi tagihan tertua."""
     return await _request("POST", "/api/finance/verifikasi", {"action": "approve", "verificationId": verification_id, "notes": notes})
 
 
@@ -256,13 +286,14 @@ async def lb_package_create(
     name: str, price: Annotated[int, Field(ge=0)], speed: str = "", profile_name: str = "",
     pkg_type: PackageType = "pppoe", valid_days: Annotated[int, Field(ge=1)] = 30,
     shared_users: Annotated[int, Field(ge=1)] = 1, mac_lock: bool = False,
-    fup_limit: Annotated[int, Field(ge=0)] | None = None, description: str = "",
+    fup_limit: Annotated[int, Field(ge=0)] | None = None, fup_rate_limit: str = "", description: str = "",
 ) -> str:
-    """TAMBAH paket layanan. speed contoh 10M/10M; fup_limit kosong = tanpa FUP."""
+    """TAMBAH paket layanan. speed contoh 10M/10M; fup_limit kosong = tanpa FUP;
+    fup_rate_limit = kecepatan setelah FUP, contoh 2M/2M atau 2 Mbps."""
     body = {"name": name, "price": price, "speed": speed, "profileName": profile_name, "type": pkg_type,
             "validDays": valid_days, "sharedUsers": shared_users, "macLock": mac_lock,
             "description": description or None}
-    _put(body, fupLimit=fup_limit)
+    _put(body, fupLimit=fup_limit, fupRateLimit=fup_rate_limit or None)
     return await _request("POST", "/api/packages", body)
 
 
@@ -272,16 +303,16 @@ async def lb_package_update(
     profile_name: str = "", pkg_type: PackageType | None = None,
     valid_days: Annotated[int, Field(ge=1)] | None = None, shared_users: Annotated[int, Field(ge=1)] | None = None,
     mac_lock: bool | None = None, fup_limit: Annotated[int, Field(ge=0)] | None = None, clear_fup: bool = False,
-    is_active: bool | None = None, description: str | None = None,
+    fup_rate_limit: str | None = None, is_active: bool | None = None, description: str | None = None,
 ) -> str:
     """EDIT paket. Isi hanya yang diubah. FUP lama dipertahankan kecuali fup_limit diisi atau clear_fup=true
-    (backend menghapus FUP bila fupLimit tidak dikirim)."""
+    (backend menghapus FUP bila fupLimit tidak dikirim). fup_rate_limit = kecepatan setelah FUP ("" = kosongkan)."""
     body: dict = {"id": package_id}
     if name: body["name"] = name
     if speed: body["speed"] = speed
     if profile_name: body["profileName"] = profile_name
     _put(body, price=price, type=pkg_type, validDays=valid_days, sharedUsers=shared_users, macLock=mac_lock,
-         isActive=is_active, description=description)
+         fupRateLimit=fup_rate_limit, isActive=is_active, description=description)
     if clear_fup:
         body["fupLimit"] = None
     elif fup_limit is not None:
@@ -293,7 +324,7 @@ async def lb_package_update(
 
 @tool("admin")
 async def lb_package_delete(package_id: str) -> str:
-    """HAPUS paket layanan. Tidak bisa dibatalkan!"""
+    """HAPUS paket layanan. Tidak bisa dibatalkan! Ditolak (HTTP 409) bila masih dipakai; pakai is_active=false."""
     return await _request("DELETE", "/api/packages", {"id": package_id})
 
 
@@ -305,7 +336,8 @@ async def lb_list_templates() -> str:
 
 @tool("write")
 async def lb_template_create(title: str, content: str, template_type: TemplateType) -> str:
-    """TAMBAH template pesan WhatsApp. Placeholder contoh: {nama}, {tagihan}, {periode}."""
+    """TAMBAH template pesan WhatsApp. Variabel: {nama} {id} {tagihan} {jatuh_tempo} {periode} {paket} {speed}
+    {link_bayar} {link_portal} {isp_name} {isp_phone} {admin_phone}."""
     return await _request("POST", "/api/templates", {"title": title, "content": content, "type": template_type})
 
 
@@ -345,7 +377,8 @@ async def lb_router_create(
     public_host: str = "", public_port: int | None = None, vpn_host: str = "", vpn_port: int | None = None,
     tunnel_url: str = "", radius_secret: str = "", nas_ip_address: str = "", notes: str = "",
 ) -> str:
-    """TAMBAH router MikroTik. auth_mode=radius butuh radius_secret & nas_ip_address."""
+    """TAMBAH router MikroTik. auth_mode=radius butuh radius_secret & nas_ip_address
+    (NAS-IP harus unik di antara semua router RADIUS)."""
     body = {"name": name, "host": host, "username": username, "password": password, "port": port,
             "version": version, "connectionMode": connection_mode, "authMode": auth_mode,
             "location": location or None, "bridgeUrl": bridge_url or None, "publicHost": public_host or None,
@@ -379,15 +412,13 @@ async def lb_router_update(
         body["radiusSecret"] = radius_secret
     elif cur.get("radiusSecret"):
         body["radiusSecret"] = cur["radiusSecret"]
-    elif body.get("authMode") == "radius":
-        raise ToolError("Router memakai RADIUS, tetapi radiusSecret tidak terbaca (butuh izin VIEW_DEVICE_CREDENTIALS). "
-                        "Isi radius_secret agar tidak terhapus oleh backend.")
+    # Tidak terbaca (tanpa VIEW_DEVICE_CREDENTIALS): backend >= 5.17.9 mempertahankan secret yang tersimpan.
     return await _request("PUT", "/api/routers", body)
 
 
 @tool("admin")
 async def lb_router_delete(router_id: str) -> str:
-    """HAPUS router MikroTik. Tidak bisa dibatalkan!"""
+    """HAPUS router MikroTik. Tidak bisa dibatalkan! Ditolak (HTTP 409) bila masih dipakai pelanggan/voucher."""
     return await _request("DELETE", "/api/routers", {"id": router_id})
 
 
@@ -395,6 +426,12 @@ async def lb_router_delete(router_id: str) -> str:
 async def lb_router_test(router_id: str) -> str:
     """Tes koneksi router tersimpan (memperbarui status online-nya)."""
     return await _request("GET", "/api/routers/test", params={"id": router_id})
+
+
+@tool("read")
+async def lb_router_ping_all() -> str:
+    """Periksa SEMUA router sekarang (online/offline; memperbarui status online-nya)."""
+    return await _request("POST", "/api/routers/ping")
 
 
 @tool("read")
@@ -449,9 +486,9 @@ async def lb_router_resource(router_id: str) -> str:
 
 
 @tool("read")
-async def lb_router_syslog(router_id: str) -> str:
-    """Log sistem router."""
-    return await _request("GET", f"/api/routers/{_q(router_id)}/syslog")
+async def lb_router_syslog(router_id: str, limit: Annotated[int, Field(ge=1, le=1000)] = 100) -> str:
+    """Log sistem router (limit baris terbaru)."""
+    return await _request("GET", f"/api/routers/{_q(router_id)}/syslog", params={"limit": limit})
 
 
 @tool("read")
@@ -619,13 +656,20 @@ async def lb_whatsapp_status() -> str:
 
 @tool("write")
 async def lb_whatsapp_start() -> str:
-    """Mulai engine WhatsApp lokal."""
+    """Mulai engine WhatsApp lokal (tanpa scan ulang bila login masih tersimpan)."""
     return await _request("POST", "/api/whatsapp", {"action": "start_local"})
 
 
 @tool("write")
+async def lb_whatsapp_disconnect() -> str:
+    """Putuskan koneksi WhatsApp sementara; login tetap tersimpan (sambung lagi dengan lb_whatsapp_start)."""
+    return await _request("POST", "/api/whatsapp", {"action": "disconnect_local"})
+
+
+@tool("admin")
 async def lb_whatsapp_stop() -> str:
-    """Hentikan engine WhatsApp lokal."""
+    """LOGOUT WhatsApp: engine berhenti dan sesi login DIHAPUS, sehingga harus scan QR lagi.
+    Untuk jeda sementara gunakan lb_whatsapp_disconnect."""
     return await _request("POST", "/api/whatsapp", {"action": "stop_local"})
 
 
@@ -633,6 +677,25 @@ async def lb_whatsapp_stop() -> str:
 async def lb_whatsapp_send(phone: Annotated[str, Field(pattern=r"^62\d{7,15}$")], message: str) -> str:
     """Kirim pesan WhatsApp kustom ke satu nomor (format 62xxx tanpa +)."""
     return await _request("POST", "/api/whatsapp", {"action": "send_custom", "phone": phone, "message": message})
+
+
+@tool("admin")
+async def lb_whatsapp_ai_settings_set(
+    enabled: bool | None = None, provider: AiProvider | None = None,
+    model: Annotated[str, Field(max_length=100)] | None = None,
+    persona_name: Annotated[str, Field(max_length=40)] | None = None,
+    info: Annotated[str, Field(max_length=2000)] | None = None,
+    hourly_limit: Annotated[int, Field(ge=1, le=200)] | None = None,
+    daily_limit: Annotated[int, Field(ge=10, le=100000)] | None = None,
+) -> str:
+    """ATUR agen AI WhatsApp yang membalas pelanggan. info = info umum ISP yang boleh dijawab agen;
+    hourly_limit per pelanggan, daily_limit per ISP. Nilai saat ini ada di lb_whatsapp_status (ai).
+    API key penyedia AI diisi di dashboard LightBill, tidak lewat tool ini."""
+    ai = _put({}, enabled=enabled, provider=provider, model=model, personaName=persona_name, info=info,
+              hourlyLimit=hourly_limit, dailyLimit=daily_limit)
+    if not ai:
+        raise ToolError("tidak ada yang diubah")
+    return await _request("POST", "/api/whatsapp", {"action": "save_ai_settings", "ai": ai})
 
 
 # ── Keuangan ───────────────────────────────────────────
@@ -644,21 +707,21 @@ async def lb_finance_overview() -> str:
 
 
 @tool("read")
-async def lb_finance_daily() -> str:
-    """Laporan keuangan harian."""
-    return await _request("GET", "/api/finance/report/daily")
+async def lb_finance_daily(date: Date | None = None) -> str:
+    """Laporan keuangan harian. date kosong = hari ini."""
+    return await _request("GET", "/api/finance/report/daily", params={"date": date})
 
 
 @tool("read")
-async def lb_finance_monthly() -> str:
-    """Laporan keuangan bulan berjalan."""
-    return await _request("GET", "/api/finance/report/monthly")
+async def lb_finance_monthly(month: Period | None = None) -> str:
+    """Laporan keuangan bulanan. month kosong = bulan berjalan."""
+    return await _request("GET", "/api/finance/report/monthly", params={"month": month})
 
 
 @tool("read")
-async def lb_finance_yearly() -> str:
-    """Laporan keuangan tahun berjalan."""
-    return await _request("GET", "/api/finance/report/yearly")
+async def lb_finance_yearly(year: Year | None = None) -> str:
+    """Laporan keuangan tahunan. year kosong = tahun berjalan."""
+    return await _request("GET", "/api/finance/report/yearly", params={"year": year})
 
 
 @tool("read")
@@ -682,8 +745,8 @@ async def lb_expense_update(
     expense_id: str, category: str = "", amount: Annotated[int, Field(gt=0)] | None = None,
     description: str | None = None, expense_date: Date | None = None,
 ) -> str:
-    """EDIT pengeluaran. Isi hanya yang diubah; sisanya (termasuk tanggal) disalin dari data saat ini,
-    karena backend mengganti tanggal dengan hari ini dan mengosongkan deskripsi bila tidak dikirim."""
+    """EDIT pengeluaran. Isi hanya yang diubah; sisanya disalin dari data saat ini,
+    karena backend mewajibkan kategori & nominal dan mengosongkan deskripsi bila tidak dikirim."""
     cur = await _find("/api/expenses", "expenses", expense_id)
     body = {"action": "update", "id": expense_id, "category": category or cur.get("category"),
             "amount": amount if amount is not None else cur.get("amount"),
@@ -739,7 +802,8 @@ async def lb_hotspot_create_batch(
     time_limit: str = "", data_limit: str = "", comment: str = "", mitra_id: str = "",
 ) -> str:
     """BUAT batch voucher hotspot. user_mode vc = user sama dengan password. time_limit contoh 3h;
-    data_limit contoh 500MB/2GB. mitra_id = voucher dibeli mitra (memotong saldonya)."""
+    data_limit contoh 500MB/2GB. mitra_id = voucher dibeli mitra (memotong saldonya;
+    ditolak bila saldo kurang). Periksa message: voucher yang gagal dibuat di router disebutkan di sana."""
     body: dict = {"routerId": router_id, "name": name, "profileName": profile_name, "qty": qty, "price": price,
                   "userMode": user_mode, "userLength": user_length, "charType": char_type, "prefix": prefix,
                   "timeLimit": time_limit, "dataLimit": data_limit, "comment": comment}
@@ -752,7 +816,7 @@ async def lb_hotspot_create_batch(
 
 @tool("read")
 async def lb_mitra_list() -> str:
-    """Daftar mitra/reseller voucher."""
+    """Daftar mitra/reseller voucher + depositRequests (konfirmasi transfer mitra yang menunggu jawaban)."""
     return await _request("GET", "/api/mitra")
 
 
@@ -778,6 +842,19 @@ async def lb_mitra_deposit(mitra_id: str, amount: Annotated[int, Field(gt=0)], d
     body: dict = {"action": "deposit", "id": mitra_id, "amount": amount}
     if description: body["description"] = description
     return await _request("POST", "/api/mitra", body)
+
+
+@tool("admin")
+async def lb_mitra_deposit_approve(request_id: str) -> str:
+    """SETUJUI konfirmasi deposit mitra → saldo bertambah sebesar nominal yang dilaporkan. Pastikan transfer benar masuk.
+    request_id dari depositRequests di lb_mitra_list."""
+    return await _request("POST", "/api/mitra", {"action": "approve_deposit", "id": request_id})
+
+
+@tool("write")
+async def lb_mitra_deposit_reject(request_id: str) -> str:
+    """TOLAK konfirmasi deposit mitra (saldo tidak berubah). request_id dari depositRequests di lb_mitra_list."""
+    return await _request("POST", "/api/mitra", {"action": "reject_deposit", "id": request_id})
 
 
 @tool("write")
@@ -875,6 +952,58 @@ async def lb_network_topology() -> str:
     return await _request("GET", "/api/network/topology")
 
 
+# ── Gangguan jaringan ──────────────────────────────────
+
+@tool("read")
+async def lb_incident_list() -> str:
+    """Gangguan jaringan: aktif (dengan jumlah pelanggan terdampak), 20 terakhir selesai, saran, dan target
+    (router/ODC/ODP) yang bisa dipilih."""
+    return await _request("GET", "/api/network/incidents")
+
+
+@tool("write")
+async def lb_incident_create(scope: IncidentScope, target_id: str,
+                             title: Annotated[str, Field(min_length=1, max_length=120)],
+                             description: Annotated[str, Field(max_length=500)] = "",
+                             estimated_end: DateTimeStr | None = None) -> str:
+    """CATAT gangguan untuk satu router/ODC/ODP (target_id dari targets di lb_incident_list). Agen WhatsApp akan
+    menjawab pelanggan terdampak dengan judul ini, tetapi tidak ada pesan yang dikirim otomatis."""
+    return await _request("POST", "/api/network/incidents", _put(
+        {"action": "create", "scope": scope, "targetId": target_id, "title": title},
+        description=description or None, estimatedEnd=estimated_end))
+
+
+@tool("write")
+async def lb_incident_update(incident_id: str, title: Annotated[str, Field(max_length=120)] = "",
+                             description: Annotated[str, Field(max_length=500)] | None = None,
+                             estimated_end: DateTimeStr | Literal[""] | None = None) -> str:
+    """EDIT gangguan yang masih aktif. Isi hanya yang diubah; description/estimated_end = "" untuk mengosongkan."""
+    body = _put({}, title=title or None, description=description, estimatedEnd=estimated_end)
+    if not body:
+        raise ToolError("tidak ada yang diubah")
+    return await _request("POST", "/api/network/incidents", {"action": "update", "id": incident_id, **body})
+
+
+@tool("write")
+async def lb_incident_resolve(incident_id: str) -> str:
+    """TANDAI gangguan selesai (tidak bisa diaktifkan lagi). Kabar pulih dikirim terpisah lewat lb_incident_notice_send."""
+    return await _request("POST", "/api/network/incidents", {"action": "resolve", "id": incident_id})
+
+
+@tool("read")
+async def lb_incident_notice_preview(incident_id: str, kind: NoticeKind) -> str:
+    """PRATINJAU kabar WhatsApp gangguan (tidak mengirim): jumlah penerima, contoh pesan, sisa kuota, status WhatsApp.
+    kind: start = kabar gangguan, resolved = kabar pulih."""
+    return await _request("POST", "/api/network/incidents", {"action": "notice_preview", "id": incident_id, "kind": kind})
+
+
+@tool("admin")
+async def lb_incident_notice_send(incident_id: str, kind: NoticeKind) -> str:
+    """KIRIM kabar WhatsApp MASSAL ke semua pelanggan aktif yang terdampak; tidak bisa ditarik dan hanya sekali per jenis.
+    WAJIB jalankan lb_incident_notice_preview dan minta konfirmasi pengguna atas jumlah penerima lebih dulu."""
+    return await _request("POST", "/api/network/incidents", {"action": "notice_send", "id": incident_id, "kind": kind})
+
+
 # ── Helpdesk & Live Chat ───────────────────────────────
 
 @tool("read")
@@ -894,7 +1023,8 @@ async def lb_ticket_create(customer_id: str, subject: str, message: str,
 
 @tool("write")
 async def lb_ticket_action(ticket_id: str, action: TicketAction, staff_id: str = "", note: str = "") -> str:
-    """TINDAKAN tiket: CLAIM/ASSIGN/RESOLVE/PENDING/CLOSE. ASSIGN butuh staff_id."""
+    """TINDAKAN tiket: CLAIM/ASSIGN/RESOLVE/PENDING/CLOSE. ASSIGN butuh staff_id. CLAIM ditolak (HTTP 409) bila tiket
+    sudah ditutup atau ditangani teknisi lain (pakai ASSIGN). note terbaca pelanggan."""
     if action == "ASSIGN" and not staff_id:
         raise ToolError("staff_id wajib untuk ASSIGN")
     body: dict = {"action": action}
@@ -966,9 +1096,13 @@ async def lb_job_delete(job_id: str) -> str:
 
 
 @tool("read")
-async def lb_activity_logs() -> str:
-    """Log aktivitas sistem."""
-    return await _request("GET", "/api/logs")
+async def lb_activity_logs(search: str = "", action: str = "", staff_id: str = "", start_date: Date | None = None,
+                           end_date: Date | None = None, page: Annotated[int, Field(ge=1)] = 1,
+                           limit: Annotated[int, Field(ge=1, le=200)] = 50) -> str:
+    """Log aktivitas sistem, berhalaman. action = salah satu nilai `actions` pada respons."""
+    return await _request("GET", "/api/logs", params={
+        "search": search, "action": action, "staffId": staff_id, "startDate": start_date, "endDate": end_date,
+        "page": page, "limit": limit})
 
 
 # ── Backup ─────────────────────────────────────────────
@@ -1033,18 +1167,23 @@ async def lb_payroll_profiles() -> str:
 
 
 @tool("admin")
-async def lb_payroll_profile_create(staff_id: str, base_salary: Annotated[int, Field(ge=0)],
-                                    daily_allowance: int | None = None, ticket_incentive: int | None = None,
-                                    install_incentive: int | None = None) -> str:
-    """BUAT/PERBARUI profil gaji karyawan (upsert per staff)."""
+async def lb_payroll_profile_create(staff_id: str, base_salary: Salary, daily_allowance: Salary | None = None,
+                                    ticket_incentive: Salary | None = None,
+                                    install_incentive: Salary | None = None) -> str:
+    """BUAT/PERBARUI profil gaji karyawan aktif. Tunjangan/insentif yang tidak diisi disalin dari profil saat ini
+    (backend menjadikannya 0 bila tidak dikirim)."""
+    staff = await _find("/api/hr/payroll-profiles", None, staff_id)
+    body = {"staffId": staff_id,
+            **_carry(staff.get("payrollProfile") or {}, "dailyAllowance", "ticketIncentive", "installIncentive"),
+            "baseSalary": base_salary}
     return await _request("POST", "/api/hr/payroll-profiles", _put(
-        {"staffId": staff_id, "baseSalary": base_salary}, dailyAllowance=daily_allowance,
-        ticketIncentive=ticket_incentive, installIncentive=install_incentive))
+        body, dailyAllowance=daily_allowance, ticketIncentive=ticket_incentive, installIncentive=install_incentive))
 
 
 @tool("admin")
 async def lb_payroll_generate(period: Period) -> str:
-    """GENERATE payroll untuk period (YYYY-MM)."""
+    """GENERATE payroll untuk period (YYYY-MM). Draf dihitung ulang (potongan manual dipertahankan);
+    yang sudah dibayar tidak berubah."""
     return await _request("POST", "/api/hr/payrolls/generate", {"period": period})
 
 
@@ -1104,10 +1243,10 @@ async def lb_inventory_consumables(category: str = "", q: str = "") -> str:
 
 @tool("write")
 async def lb_inventory_consumable_create(category: str, name: str, quantity: Annotated[float, Field(ge=0)],
-                                         unit: str = "", min_stock_level: int | None = None) -> str:
-    """TAMBAH jenis bahan habis pakai."""
-    body: dict = {"category": category, "name": name, "quantity": quantity}
-    if unit: body["unit"] = unit
+                                         unit: Annotated[str, Field(min_length=1)] = "pcs",
+                                         min_stock_level: Annotated[int, Field(ge=0)] | None = None) -> str:
+    """TAMBAH jenis bahan habis pakai (unit contoh pcs, m, roll)."""
+    body: dict = {"category": category, "name": name, "quantity": quantity, "unit": unit}
     _put(body, minStockLevel=min_stock_level)
     return await _request("POST", "/api/inventory/consumables", body)
 
@@ -1181,10 +1320,10 @@ async def lb_field_registration_approve(registration_id: str) -> str:
 
 
 @tool("write")
-async def lb_field_registration_reject(registration_id: str, reason: str = "") -> str:
-    """TOLAK registrasi lapangan."""
+async def lb_field_registration_reject(registration_id: str, reason: Annotated[str, Field(min_length=1)]) -> str:
+    """TOLAK registrasi lapangan (alasan wajib)."""
     return await _request("POST", f"/api/field-registration/{_q(registration_id)}/reject",
-                          _put({}, reason=reason or None))
+                          {"reason": reason})
 
 
 @tool("read")
@@ -1228,12 +1367,15 @@ async def lb_tenant_settings() -> str:
 @tool("admin")
 async def lb_tenant_update(name: str = "", address: str | None = None, phone: str | None = None,
                            enable_ppn: bool | None = None,
-                           ppn_rate: Annotated[float, Field(ge=0, le=100)] | None = None) -> str:
-    """EDIT profil ISP (nama, alamat, telepon, PPN). Pengaturan payment gateway & biaya gateway
+                           ppn_rate: Annotated[float, Field(ge=0, le=100)] | None = None,
+                           bill_usage_on_stop: bool | None = None, grace_reconnects: bool | None = None) -> str:
+    """EDIT profil ISP (nama, alamat, telepon, PPN) dan otomatisasi penagihan: bill_usage_on_stop = tagih hari
+    terpakai saat pelanggan berhenti; grace_reconnects = penangguhan langsung menyalakan pelanggan terisolir. Pengaturan payment gateway & biaya gateway
     hanya bisa diubah owner, tidak lewat key AI."""
     body: dict = {}
     if name: body["name"] = name
-    _put(body, address=address, phone=phone, enablePPN=enable_ppn, ppnRate=ppn_rate)
+    _put(body, address=address, phone=phone, enablePPN=enable_ppn, ppnRate=ppn_rate,
+         billUsageOnStop=bill_usage_on_stop, graceReconnects=grace_reconnects)
     if not body:
         raise ToolError("tidak ada yang diubah")
     return await _request("PUT", "/api/tenant", body)
@@ -1243,6 +1385,48 @@ async def lb_tenant_update(name: str = "", address: str | None = None, phone: st
 async def lb_tenant_subscription() -> str:
     """Status langganan tenant."""
     return await _request("GET", "/api/tenant/subscription")
+
+
+@tool("owner")
+async def lb_payment_gateway_set(payment_gateway: PaymentGateway | None = None,
+                                 midtrans_client_key: str | None = None,
+                                 midtrans_server_key: str | None = None,
+                                 midtrans_is_production: bool | None = None,
+                                 xendit_api_key: str | None = None,
+                                 xendit_callback_token: str | None = None,
+                                 tripay_api_key: str | None = None,
+                                 tripay_private_key: str | None = None,
+                                 tripay_merchant_code: str | None = None,
+                                 tripay_is_production: bool | None = None,
+                                 duitku_api_key: str | None = None,
+                                 duitku_merchant_code: str | None = None,
+                                 duitku_is_production: bool | None = None,
+                                 sumopod_api_key: str | None = None,
+                                 sumopod_webhook_secret: str | None = None,
+                                 sumopod_is_production: bool | None = None) -> str:
+    """UBAH pengaturan payment gateway — menentukan ke mana uang pelanggan masuk. Khusus owner:
+    memakai LIGHTBILL_OWNER_TOKEN, bukan AI key. WAJIB minta konfirmasi pengguna dan sebutkan
+    perubahannya. Isi hanya field yang mau diubah (kosong = tidak diubah)."""
+    body = _put({},
+                paymentGateway=payment_gateway,
+                midtransClientKey=midtrans_client_key,
+                midtransServerKey=midtrans_server_key,
+                midtransIsProduction=midtrans_is_production,
+                xenditApiKey=xendit_api_key,
+                xenditCallbackToken=xendit_callback_token,
+                tripayApiKey=tripay_api_key,
+                tripayPrivateKey=tripay_private_key,
+                tripayMerchantCode=tripay_merchant_code,
+                tripayIsProduction=tripay_is_production,
+                duitkuApiKey=duitku_api_key,
+                duitkuMerchantCode=duitku_merchant_code,
+                duitkuIsProduction=duitku_is_production,
+                sumopodApiKey=sumopod_api_key,
+                sumopodWebhookSecret=sumopod_webhook_secret,
+                sumopodIsProduction=sumopod_is_production)
+    if not body:
+        raise ToolError("Tidak ada field yang diubah.")
+    return await _request("PUT", "/api/tenant", body, owner=True)
 
 
 @tool("read")
