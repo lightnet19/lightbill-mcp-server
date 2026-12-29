@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "lightbill-mcp-server"
 version = "0.2.0"
-description = "MCP server untuk mengelola LightBill ISP billing platform — 136 tools (pelanggan, karyawan, router MikroTik, OLT, tagihan, inventaris, dll), diselaraskan dengan API LightBill"
+description = "MCP server untuk mengelola LightBill ISP billing platform — 150 tools (pelanggan, karyawan, router MikroTik, OLT, tagihan, inventaris, dll), diselaraskan dengan API LightBill"
 readme = "README.md"
 license = { text = "MIT" }
 authors = [
@@ -22,7 +22,7 @@ keywords = ["mcp", "lightbill", "isp", "billing", "mikrotik", "olt", "indonesia"
 lightbill-mcp-server = "lightbill_mcp_server.server:main"
 
 [project.optional-dependencies]
-test = ["pytest>=8", "pytest-asyncio>=0.23"]
+test = ["pytest>=8", "pytest-asyncio>=0.23", "tomli>=2; python_version < '3.11'"]
 
 [project.urls]
 Homepage = "https://github.com/lightnet19/lightbill-mcp-server"

@@ -1,8 +1,12 @@
 """Dokumentasi tidak boleh melenceng dari kode (jumlah tool, tabel README, versi, CHANGELOG)."""
 import json
 import re
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:          # Python 3.10
+    import tomli as tomllib
 
 from lightbill_mcp_server import __version__
 from lightbill_mcp_server import server as s
@@ -21,6 +25,13 @@ def test_versions_consistent():
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
     server_json = json.loads((ROOT / "server.json").read_text())
     assert pyproject == __version__ == server_json["version"] == server_json["packages"][0]["version"]
+
+
+def test_package_descriptions_match_code():
+    description = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["description"]
+    registry = json.loads((ROOT / "server.json").read_text())["description"]
+    assert f"{len(s.TIERS)} tools" in description and f"{len(s.TIERS)} tools" in registry
+    assert len(registry) <= 100          # batas MCP Registry
 
 
 def test_readme_counts_match_code():
