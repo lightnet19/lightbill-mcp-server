@@ -7,7 +7,7 @@ Semua perubahan penting pada proyek ini dicatat di sini. Format mengikuti
 Kompatibilitas backend dicatat per commit LightBill
 ([`lightnet19/LightBill`](https://github.com/lightnet19/LightBill)) yang dipakai sebagai acuan verifikasi.
 
-## [0.3.0] — belum dirilis
+## [0.3.0] — 2027-01-01
 
 Acuan: LightBill `6a77bc8` (v5.28.0, 2027-01-01). Anjuran minimal tetap 5.17.17; versi LightBill yang dibutuhkan tiap
 tambahan dicantumkan dalam kurung.
