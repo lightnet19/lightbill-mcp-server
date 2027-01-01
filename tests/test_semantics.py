@@ -1,4 +1,4 @@
-"""Kontrak MCP ↔ handler LightBill (lightbill-app/src/app/api/**/route.ts @ d2494fe, v5.17.18)."""
+"""Kontrak MCP ↔ handler LightBill (lightbill-app/src/app/api/**/route.ts @ 6a77bc8, v5.28.0)."""
 import importlib
 import json
 
@@ -330,6 +330,53 @@ async def test_booleans_are_not_redacted(api):
     assert json.loads(await s.lb_whatsapp_status()) == {"ai": {"hasApiKey": True, "apiKey": "***REDACTED***"}}
 
 
+# ── LightBill 5.19 – 5.28 ──────────────────────────────────────────────
+async def test_attendance_is_one_day(api):
+    await s.lb_attendance_list("s1", "2026-12-30")
+    assert dict(api.calls[-1].url.params) == {"staffId": "s1", "date": "2026-12-30"}
+    await s.lb_attendance_list()
+    assert not api.calls[-1].url.params
+
+
+async def test_customer_counts(api):
+    await s.lb_customer_counts()
+    assert last(api)[1] == "/api/customers" and dict(api.calls[-1].url.params) == {"counts": "1"}
+
+
+async def test_ont_delete_record_only_is_opt_in(api):
+    await s.lb_olt_ont_delete("o1", "n1")
+    assert last(api)[0] == "DELETE" and not api.calls[-1].url.params
+    await s.lb_olt_ont_delete("o1", "n1", record_only=True)
+    assert dict(api.calls[-1].url.params) == {"recordOnly": "1"}
+
+
+async def test_staff_hold_zero_is_sent(api):
+    await s.lb_whatsapp_staff_hold_set(0)
+    assert last(api)[2] == {"action": "save_settings", "settings": {"staffHoldMinutes": 0}}
+
+
+async def test_isolir_lookup_phone4(api):
+    await s.lb_isolir_lookup("budi", "7890")
+    assert dict(api.calls[-1].url.params) == {"query": "budi", "phone4": "7890"}
+
+
+async def test_tenant_locale_and_commission(api):
+    await s.lb_tenant_update(commission_basis="package", language="en", timezone="Asia/Makassar")
+    assert last(api)[2] == {"commissionBasis": "package", "language": "en", "timezone": "Asia/Makassar"}
+
+
+@pytest.mark.parametrize("tool,hint", [("lb_ticket_message", "pelanggan"), ("lb_package_update", "memutus sesi"),
+                                       ("lb_attendance_list", "SATU HARI")])
+async def test_side_effects_are_described(client, tool, hint):
+    assert hint in {t.name: t.description for t in await client.list_tools()}[tool]
+
+
+@pytest.mark.parametrize("phone", ["6281234567890", "+15551234567"])
+async def test_whatsapp_accepts_international(client, api, phone):
+    await client.call_tool("lb_whatsapp_send", {"phone": phone, "message": "x"})
+    assert last(api)[2]["phone"] == phone
+
+
 # ── Validasi skema sebelum request ─────────────────────────────────────
 @pytest.fixture
 async def client(monkeypatch):
@@ -370,6 +417,8 @@ def enum_of(schema, param):
     ("lb_analytics_settings_set", "churn_algorithm_mode", {"HEURISTIC", "AI"}),
     ("lb_incident_create", "scope", {"router", "odc", "odp"}),
     ("lb_incident_notice_send", "kind", {"start", "resolved"}),
+    ("lb_tenant_update", "commission_basis", {"bill", "full_month", "package"}),
+    ("lb_tenant_update", "language", {"id", "en"}),
     ("lb_whatsapp_ai_settings_set", "provider", {"openai", "gemini"}),
 ])
 async def test_enum_matches_backend(client, tool, param, expected):
@@ -390,6 +439,9 @@ async def test_enum_matches_backend(client, tool, param, expected):
     ("lb_backup_export", {"modules": ["semua"]}),
     ("lb_customer_grace_period", {"customer_id": "c"}),   # until wajib eksplisit (null = cabut)
     ("lb_field_registration_reject", {"registration_id": "r"}),
+    ("lb_whatsapp_staff_hold_set", {"minutes": 1441}),
+    ("lb_whatsapp_send", {"phone": "081234567890", "message": "x"}),
+    ("lb_tenant_update", {"currency": "rupiah"}),
     ("lb_incident_create", {"scope": "odp", "target_id": "p", "title": "x", "estimated_end": "besok"}),
 ])
 async def test_invalid_input_rejected_before_request(client, api, tool, args):

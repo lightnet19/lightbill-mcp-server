@@ -7,6 +7,33 @@ Semua perubahan penting pada proyek ini dicatat di sini. Format mengikuti
 Kompatibilitas backend dicatat per commit LightBill
 ([`lightnet19/LightBill`](https://github.com/lightnet19/LightBill)) yang dipakai sebagai acuan verifikasi.
 
+## [0.3.0] — belum dirilis
+
+Acuan: LightBill `6a77bc8` (v5.28.0, 2027-01-01). Anjuran minimal tetap 5.17.17; versi LightBill yang dibutuhkan tiap
+tambahan dicantumkan dalam kurung.
+
+### Diperbaiki
+- `lb_attendance_list`: LightBill kini hanya mengembalikan absensi satu hari. Ditambah parameter `date` (5.20.11), dan
+  deskripsinya menyatakan hasilnya bukan seluruh riwayat.
+- `lb_isolir_lookup`: endpoint-nya mewajibkan 4 digit terakhir nomor HP. Ditambah parameter `phone4`.
+- `lb_whatsapp_send` menerima nomor luar negeri (`+kodenegara`), tidak lagi hanya `62`.
+- Deskripsi tool kini memperingatkan efek yang sampai ke pelanggan: `lb_ticket_message` langsung mengirim balasan ke
+  pelanggan (5.20.4), dan `lb_package_update` memutus sesi pelanggan paket bila profil/kecepatannya berubah (5.20.2).
+
+### Ditambahkan
+- `lb_customer_counts` (read, 5.26): jumlah pelanggan per status tanpa memuat seluruh daftar.
+- `lb_whatsapp_staff_hold_set` (admin, 5.20): lama bot diam setelah staf membalas chat.
+- `lb_tenant_update`: `timezone` (5.21), `country` dan `currency` (5.22), `language` (5.23), `commission_basis` (5.28).
+- `lb_payment_gateway_set` (owner): `manual_transfer_info`, rekening transfer yang dilihat pelanggan (5.19).
+- `lb_olt_ont_delete`: `record_only` untuk menghapus catatan ONT bila OLT-nya sudah tidak ada (5.20.5).
+
+### Diverifikasi
+- `scripts/sync_lightbill.py`: 152/152 tool cocok dengan route dan policy LightBill `6a77bc8`.
+- `scripts/live_check.py` terhadap LightBill lokal v5.28.0: 152/152 tool terpanggil, 139 lulus; 13 lainnya ditolak backend
+  karena kondisi uji (ID fiktif → 404/409, WhatsApp tak terhubung, sesi RADIUS kosong, secret tidak ada di router simulasi, karyawan punya riwayat).
+- `lb_mitra_deposit_approve` / `lb_mitra_deposit_reject` diuji terpisah dengan konfirmasi deposit sungguhan di instans uji.
+- Belum teruji sampai berhasil: `lb_incident_notice_send` dan `lb_whatsapp_send` (butuh WhatsApp terhubung).
+
 ## [0.2.0] — 2026-12-29
 
 Acuan: LightBill `d2494fe` (v5.17.18 + perubahan yang belum dirilis, 2026-12-29). **Anjuran: LightBill ≥ 5.17.17** (sebelum 5.17.9, `lb_router_update` tanpa izin `VIEW_DEVICE_CREDENTIALS` menghapus secret RADIUS). Versi 0.1.3 tidak pernah dirilis; isinya digabung ke sini.

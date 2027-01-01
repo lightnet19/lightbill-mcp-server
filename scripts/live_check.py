@@ -95,6 +95,11 @@ async def main():
         await call("lb_finance_monthly", month="2026-11")
         await call("lb_activity_logs", limit=5, start_date="2026-01-01")
         await call("lb_router_ping_all")
+        await call("lb_customer_counts")
+        n = await raw("/api/customers?counts=1")
+        R["lb_customer_counts"].append((n["all"] == len(items(await raw("/api/customers"))), f"verifikasi {n}"))
+        await call("lb_attendance_list", date="2020-01-01")
+        R["lb_attendance_list"].append(((await raw("/api/attendance?date=2020-01-01"))["attendances"] == [], "verifikasi satu hari"))
 
         routers = items(await raw("/api/routers"))
         rid = routers[0]["id"]
@@ -188,6 +193,9 @@ async def main():
                 await call("lb_olt_ont_history", olt_id=olt, ont_id=ont)
                 await call("lb_olt_ont_reboot", olt_id=olt, ont_id=ont)
                 await call("lb_olt_ont_delete", olt_id=olt, ont_id=ont)
+            await call("lb_olt_ont_create", olt_id=olt, sn="ZTEG87654321", pon_port="1/1/1", onu_id=2, onu_type="ZTE-F660", vlan=100)
+            for o in items(await raw(f"/api/olt/{olt}/ont")):
+                await call("lb_olt_ont_delete", olt_id=olt, ont_id=o["id"], record_only=True)
             await call("lb_olt_ztp_list", olt_id=olt)
             await call("lb_olt_ztp_create", olt_id=olt, pon_port="1/1/2", router_id=rid, package_id=pkg, vlan_id=100,
                        omci_mode="bridge")
@@ -297,15 +305,23 @@ async def main():
         await call("lb_whatsapp_disconnect")
         await call("lb_whatsapp_stop")
         await call("lb_whatsapp_ai_settings_set", persona_name="Lia", hourly_limit=15)
-        ai = (await raw("/api/whatsapp"))["ai"]
+        await call("lb_whatsapp_staff_hold_set", minutes=45)
+        wa = await raw("/api/whatsapp")
+        R["lb_whatsapp_staff_hold_set"].append((wa["settings"]["staffHoldMinutes"] == 45, "verifikasi jeda bot"))
+        ai = wa["ai"]
         R["lb_whatsapp_ai_settings_set"].append((ai["personaName"] == "Lia" and ai["hourlyLimit"] == 15, f"verifikasi {ai}"))
 
         # ── tenant ──
         await call("lb_tenant_update", address="Jl. Raya Jember", enable_ppn=False, bill_usage_on_stop=False)
         t = await raw("/api/tenant")
         R["lb_tenant_update"].append((t["billUsageOnStop"] is False and t["graceReconnects"] is True, "verifikasi otomatisasi penagihan"))
+        before = {k: t[k] for k in ("timezone", "language", "commissionBasis")}
+        await call("lb_tenant_update", timezone="Asia/Makassar", language="en", commission_basis="package")
+        t = await raw("/api/tenant")
+        R["lb_tenant_update"].append(((t["timezone"], t["language"], t["commissionBasis"]) == ("Asia/Makassar", "en", "package"), "verifikasi lokal"))
+        await call("lb_tenant_update", timezone=before["timezone"], language=before["language"], commission_basis=before["commissionBasis"])
         if "lb_payment_gateway_set" in tools:
-            await call("lb_payment_gateway_set", payment_gateway="simulator")
+            await call("lb_payment_gateway_set", payment_gateway="simulator", manual_transfer_info="BCA 000 (uji)")
             R["lb_payment_gateway_set"].append(((await raw("/api/tenant"))["paymentGateway"] == "simulator", "verifikasi gateway"))
         await call("lb_api_post", path="/api/customers", body=json.dumps({"action": "set_grace_period", "customerId": cust}))
 

@@ -47,6 +47,8 @@ StockAction = Literal["ADDED", "CONSUMED", "DAMAGED"]
 BackupModule = Literal["customers", "invoices", "packages", "routers", "staff", "expenses"]
 ChurnMode = Literal["HEURISTIC", "AI"]
 SyncAction = Literal["push", "fix", "import"]
+CommissionBasis = Literal["bill", "full_month", "package"]                      # lib/commission.ts
+Language = Literal["id", "en"]                                                 # lib/i18n.ts
 IncidentScope = Literal["router", "odc", "odp"]                                # lib/network-incidents.ts
 NoticeKind = Literal["start", "resolved"]                                      # lib/incident-notices.ts
 AiProvider = Literal["openai", "gemini"]                                       # lib/ai/provider.ts
@@ -77,6 +79,13 @@ async def lb_list_customers(
     Gunakan filter: tanpa filter seluruh pelanggan dikembalikan."""
     return await _request("GET", "/api/customers", params={
         "search": search, "status": status, "routerId": router_id, "packageId": package_id})
+
+
+@tool("read")
+async def lb_customer_counts() -> str:
+    """Jumlah pelanggan per status (all, active, isolir, nonaktif). Pakai ini untuk pertanyaan jumlah, bukan lb_list_customers.
+    LightBill sebelum 5.26 mengabaikan parameternya dan mengembalikan seluruh daftar."""
+    return await _request("GET", "/api/customers", params={"counts": "1"})
 
 
 @tool("read")
@@ -306,7 +315,9 @@ async def lb_package_update(
     fup_rate_limit: str | None = None, is_active: bool | None = None, description: str | None = None,
 ) -> str:
     """EDIT paket. Isi hanya yang diubah. FUP lama dipertahankan kecuali fup_limit diisi atau clear_fup=true
-    (backend menghapus FUP bila fupLimit tidak dikirim). fup_rate_limit = kecepatan setelah FUP ("" = kosongkan)."""
+    (backend menghapus FUP bila fupLimit tidak dikirim). fup_rate_limit = kecepatan setelah FUP ("" = kosongkan).
+    PERHATIAN: mengubah profile_name (atau speed pada router RADIUS) memutus sesi semua pelanggan aktif paket ini secara
+    bertahap agar berlaku; jumlahnya ada di customersToSync. Beri tahu pengguna sebelum mengubahnya."""
     body: dict = {"id": package_id}
     if name: body["name"] = name
     if speed: body["speed"] = speed
@@ -605,9 +616,11 @@ async def lb_olt_ont_create(
 
 
 @tool("admin")
-async def lb_olt_ont_delete(olt_id: str, ont_id: str) -> str:
-    """HAPUS ONT dari OLT (layanan pelanggan terputus)."""
-    return await _request("DELETE", f"/api/olt/{_q(olt_id)}/ont/{_q(ont_id)}")
+async def lb_olt_ont_delete(olt_id: str, ont_id: str, record_only: bool = False) -> str:
+    """HAPUS ONT dari OLT (layanan pelanggan terputus). record_only=true hanya menghapus catatan di LightBill tanpa
+    menyentuh OLT; pakai bila OLT sudah tidak ada dan respons memuat canRemoveRecord."""
+    return await _request("DELETE", f"/api/olt/{_q(olt_id)}/ont/{_q(ont_id)}",
+                          params={"recordOnly": "1" if record_only else None})
 
 
 @tool("admin")
@@ -674,8 +687,8 @@ async def lb_whatsapp_stop() -> str:
 
 
 @tool("write")
-async def lb_whatsapp_send(phone: Annotated[str, Field(pattern=r"^62\d{7,15}$")], message: str) -> str:
-    """Kirim pesan WhatsApp kustom ke satu nomor (format 62xxx tanpa +)."""
+async def lb_whatsapp_send(phone: Annotated[str, Field(pattern=r"^\+?[1-9]\d{8,14}$")], message: str) -> str:
+    """Kirim pesan WhatsApp kustom ke satu nomor, format internasional: 62812xxx, atau +kodenegara untuk nomor luar negeri."""
     return await _request("POST", "/api/whatsapp", {"action": "send_custom", "phone": phone, "message": message})
 
 
@@ -696,6 +709,13 @@ async def lb_whatsapp_ai_settings_set(
     if not ai:
         raise ToolError("tidak ada yang diubah")
     return await _request("POST", "/api/whatsapp", {"action": "save_ai_settings", "ai": ai})
+
+
+@tool("admin")
+async def lb_whatsapp_staff_hold_set(minutes: Annotated[int, Field(ge=0, le=1440)]) -> str:
+    """ATUR berapa menit bot WhatsApp diam setelah balasan staf terakhir di sebuah chat; 0 = diam sampai chat ditutup.
+    Nilai saat ini: settings.staffHoldMinutes di lb_whatsapp_status."""
+    return await _request("POST", "/api/whatsapp", {"action": "save_settings", "settings": {"staffHoldMinutes": minutes}})
 
 
 # ── Keuangan ───────────────────────────────────────────
@@ -764,9 +784,10 @@ async def lb_expense_delete(expense_id: str) -> str:
 # ── Absensi ────────────────────────────────────────────
 
 @tool("read")
-async def lb_attendance_list(staff_id: str = "") -> str:
-    """Daftar absensi. staff_id hanya berlaku dengan izin VIEW_ALL_ATTENDANCE."""
-    return await _request("GET", "/api/attendance", params={"staffId": staff_id})
+async def lb_attendance_list(staff_id: str = "", date: Date | None = None) -> str:
+    """Absensi SATU HARI (bukan seluruh riwayat); date kosong = hari ini menurut zona waktu ISP.
+    staff_id hanya berlaku dengan izin VIEW_ALL_ATTENDANCE."""
+    return await _request("GET", "/api/attendance", params={"staffId": staff_id, "date": date})
 
 
 @tool("write")
@@ -1035,7 +1056,8 @@ async def lb_ticket_action(ticket_id: str, action: TicketAction, staff_id: str =
 
 @tool("write")
 async def lb_ticket_message(ticket_id: str, message: str) -> str:
-    """Kirim balasan di tiket."""
+    """Balas tiket. Balasan LANGSUNG dikirim ke pelanggan (WhatsApp/kanal lain) dan terbaca di portalnya; bukan catatan
+    internal. notified pada respons = terkirim atau tidak."""
     return await _request("POST", f"/api/tickets/{_q(ticket_id)}/messages", {"message": message})
 
 
@@ -1327,9 +1349,11 @@ async def lb_field_registration_reject(registration_id: str, reason: Annotated[s
 
 
 @tool("read")
-async def lb_isolir_lookup(query: str) -> str:
-    """Cari status isolir pelanggan (nomor HP / username PPPoE / nama) — endpoint publik halaman isolir."""
-    return await _request("GET", "/api/isolir/lookup", params={"query": query})
+async def lb_isolir_lookup(query: str, phone4: Annotated[str, Field(pattern=r"^(\d{4})?$")] = "") -> str:
+    """Cari pelanggan terisolir lewat endpoint publik halaman isolir. query = username PPPoE atau ID pelanggan (persis), dengan
+    phone4 = 4 digit terakhir nomor HP-nya. Tanpa phone4 biasanya tidak ditemukan; untuk pencarian bebas pakai
+    lb_list_customers(status="isolir")."""
+    return await _request("GET", "/api/isolir/lookup", params={"query": query, "phone4": phone4})
 
 
 @tool("read")
@@ -1368,14 +1392,24 @@ async def lb_tenant_settings() -> str:
 async def lb_tenant_update(name: str = "", address: str | None = None, phone: str | None = None,
                            enable_ppn: bool | None = None,
                            ppn_rate: Annotated[float, Field(ge=0, le=100)] | None = None,
-                           bill_usage_on_stop: bool | None = None, grace_reconnects: bool | None = None) -> str:
+                           bill_usage_on_stop: bool | None = None, grace_reconnects: bool | None = None,
+                           commission_basis: CommissionBasis | None = None, language: Language | None = None,
+                           timezone: Annotated[str, Field(pattern=r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$")] | None = None,
+                           country: Annotated[str, Field(pattern=r"^[A-Z]{2}$")] | None = None,
+                           currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None) -> str:
     """EDIT profil ISP (nama, alamat, telepon, PPN) dan otomatisasi penagihan: bill_usage_on_stop = tagih hari
-    terpakai saat pelanggan berhenti; grace_reconnects = penangguhan langsung menyalakan pelanggan terisolir. Pengaturan payment gateway & biaya gateway
-    hanya bisa diubah owner, tidak lewat key AI."""
+    terpakai saat pelanggan berhenti; grace_reconnects = penangguhan langsung menyalakan pelanggan terisolir.
+    commission_basis = dasar komisi mitra: bill (tagihan pertama), full_month (tagihan sebulan penuh pertama), package (harga paket).
+    language = bahasa halaman & pesan pelanggan; country = ISO 2 huruf (cara membaca nomor HP), mis. ID.
+    timezone = nama IANA, mis. Asia/Makassar; menggeser tanggal jatuh tempo & aktivasi yang tersimpan ke zona baru.
+    currency = ISO 3 huruf; ditolak bila sudah ada paket/transaksi, dan me-nol-kan biaya admin & hadiah referral bernominal tetap.
+    WAJIB minta konfirmasi pengguna sebelum mengubah timezone, country, atau currency.
+    Payment gateway, biaya gateway, dan rekening transfer hanya bisa diubah owner, tidak lewat key AI."""
     body: dict = {}
     if name: body["name"] = name
     _put(body, address=address, phone=phone, enablePPN=enable_ppn, ppnRate=ppn_rate,
-         billUsageOnStop=bill_usage_on_stop, graceReconnects=grace_reconnects)
+         billUsageOnStop=bill_usage_on_stop, graceReconnects=grace_reconnects,
+         commissionBasis=commission_basis, language=language, timezone=timezone, country=country, currency=currency)
     if not body:
         raise ToolError("tidak ada yang diubah")
     return await _request("PUT", "/api/tenant", body)
@@ -1403,10 +1437,12 @@ async def lb_payment_gateway_set(payment_gateway: PaymentGateway | None = None,
                                  duitku_is_production: bool | None = None,
                                  sumopod_api_key: str | None = None,
                                  sumopod_webhook_secret: str | None = None,
-                                 sumopod_is_production: bool | None = None) -> str:
+                                 sumopod_is_production: bool | None = None,
+                                 manual_transfer_info: Annotated[str, Field(max_length=500)] | None = None) -> str:
     """UBAH pengaturan payment gateway — menentukan ke mana uang pelanggan masuk. Khusus owner:
     memakai LIGHTBILL_OWNER_TOKEN, bukan AI key. WAJIB minta konfirmasi pengguna dan sebutkan
-    perubahannya. Isi hanya field yang mau diubah (kosong = tidak diubah)."""
+    perubahannya. Isi hanya field yang mau diubah (kosong = tidak diubah). manual_transfer_info = rekening transfer
+    manual yang dilihat pelanggan ("" = hapus)."""
     body = _put({},
                 paymentGateway=payment_gateway,
                 midtransClientKey=midtrans_client_key,
@@ -1423,7 +1459,8 @@ async def lb_payment_gateway_set(payment_gateway: PaymentGateway | None = None,
                 duitkuIsProduction=duitku_is_production,
                 sumopodApiKey=sumopod_api_key,
                 sumopodWebhookSecret=sumopod_webhook_secret,
-                sumopodIsProduction=sumopod_is_production)
+                sumopodIsProduction=sumopod_is_production,
+                manualTransferInfo=manual_transfer_info)
     if not body:
         raise ToolError("Tidak ada field yang diubah.")
     return await _request("PUT", "/api/tenant", body, owner=True)

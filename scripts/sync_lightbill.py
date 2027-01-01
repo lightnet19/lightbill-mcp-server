@@ -20,6 +20,7 @@ OUT = ROOT / "lightbill_mcp_server" / "permissions.py"
 OWNER_TOOLS: set[str] = set()  # tool tier "owner": tambah catatan izin khusus owner
 # Izin tambahan yang diperiksa di dalam handler per aksi (tidak ada di route-policy); keberadaannya diverifikasi.
 HANDLER_ACTIONS = {
+    "lb_whatsapp_staff_hold_set": "MANAGE_MESSAGING",
     "lb_invoice_mark_paid": "VERIFY_PAYMENTS",
     "lb_job_create": "MANAGE_JOBS",
     "lb_job_delete": "MANAGE_JOBS",
